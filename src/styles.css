@@ -1,0 +1,114 @@
+@import "tailwindcss";
+
+:root {
+  --jf-bg: #0b0c12;
+  --jf-bg-elevated: #11131e;
+  --jf-surface: #151826;
+  --jf-surface-muted: #1b1f31;
+  --jf-surface-hover: #22273d;
+  --jf-border: #252a40;
+  --jf-border-strong: #343b58;
+  --jf-text: #f3f5fc;
+  --jf-text-muted: #98a0bc;
+  --jf-violet: #aa5cc3;
+  --jf-cyan: #00a4dc;
+  --jf-accent-soft: rgba(0, 164, 220, 0.14);
+  --jf-accent-border: rgba(0, 164, 220, 0.36);
+  --jf-violet-soft: rgba(170, 92, 195, 0.16);
+  --jf-emerald: #34d399;
+  --jf-emerald-soft: rgba(52, 211, 153, 0.14);
+  --jf-amber: #fbbf24;
+  --jf-amber-soft: rgba(251, 191, 36, 0.14);
+  --jf-rose: #fb7185;
+  --jf-rose-soft: rgba(251, 113, 133, 0.14);
+  --jf-grad: linear-gradient(135deg, #aa5cc3 0%, #00a4dc 100%);
+}
+
+.jf-light {
+  --jf-bg: #f4f6fb;
+  --jf-bg-elevated: #ffffff;
+  --jf-surface: #ffffff;
+  --jf-surface-muted: #edf0f8;
+  --jf-surface-hover: #e3e8f4;
+  --jf-border: #d8dfee;
+  --jf-border-strong: #bfc9e0;
+  --jf-text: #111629;
+  --jf-text-muted: #525d7a;
+  --jf-violet: #8b3fa6;
+  --jf-cyan: #0082b3;
+  --jf-accent-soft: rgba(0, 130, 179, 0.1);
+  --jf-accent-border: rgba(0, 130, 179, 0.32);
+  --jf-violet-soft: rgba(139, 63, 166, 0.12);
+  --jf-emerald: #059669;
+  --jf-emerald-soft: #e6f7f0;
+  --jf-amber: #b45309;
+  --jf-amber-soft: #fef3c7;
+  --jf-rose: #be123c;
+  --jf-rose-soft: #ffe4e6;
+  --jf-grad: linear-gradient(135deg, #9b4cb6 0%, #0092c8 100%);
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  background-color: var(--jf-bg);
+  color: var(--jf-text);
+  font-family:
+    'Segoe UI Variable Display',
+    'Inter',
+    system-ui,
+    -apple-system,
+    BlinkMacSystemFont,
+    sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+.jf-gradient-bg {
+  background: var(--jf-grad);
+}
+
+.jf-gradient-text {
+  background: var(--jf-grad);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+.jf-poster-card {
+  transition:
+    transform 180ms cubic-bezier(0.2, 0.7, 0.2, 1),
+    box-shadow 180ms cubic-bezier(0.2, 0.7, 0.2, 1),
+    border-color 180ms ease;
+}
+
+.jf-poster-card:hover {
+  transform: translateY(-3px);
+  box-shadow: 0 18px 36px -14px rgba(0, 0, 0, 0.65);
+}
+
+@keyframes jf-cinema-bar {
+  0%,
+  100% {
+    transform: scaleY(0.3);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+
+.jf-eq-bar {
+  transform-origin: bottom;
+  animation: jf-cinema-bar 1.2s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .jf-poster-card {
+    transition: none;
+  }
+  .jf-eq-bar {
+    animation: none;
+  }
+}

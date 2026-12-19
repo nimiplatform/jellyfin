@@ -1,0 +1,78 @@
+schema_version: 2
+manifest_role: submitted-input
+profile: standalone
+app_id: io.github.nimiplatform.jellyfin
+public_slug: jellyfin
+carriers:
+  - managed-web
+  - web
+routing_mode: spa
+surface_tone: auto
+access_mode: guest-preview
+locales:
+  en:
+    display_name: Jellyfin
+    summary: Personal Home Cinema & Media Theater with Continue Watching resume rails, local video playback, real WebVTT/SRT subtitle synchronization, timestamped film study notes, .jellyfin-catalog.json and M3U8 portability, and an on-demand AI Film Curator.
+  zh:
+    display_name: Jellyfin 私人家庭影院
+    summary: 本地优先私人家庭影院与媒体播放工作台，内置精准续播进度条、本地视频与 WebVTT/SRT 实时同步字幕、带时间戳的观影笔记、.jellyfin-catalog.json 与 M3U8 歌单导入导出，以及按需 AI 策展影评助手。
+app_access:
+  - runtime.consume
+  - integration.provide
+ai_slots:
+  - slot_id: cinema_curator
+    capability_contract: text.generate
+    label: AI Film Curator & Watchlist Concierge
+    description: Curates tailored movie and double-feature recommendations, collection notes, and watch-party discussion prompts on demand from your local cinema library.
+    required: false
+remote_access:
+  mode: direct
+storage_policy:
+  kind: nimi-mediated-default
+build:
+  output_dir: dist/renderer
+  build_command: pnpm run build
+  test_command: pnpm run test:app
+  targets:
+    desktop-universal:
+      payload_path: dist/renderer
+      runtime_entry: payload/index.html
+      build_command: pnpm run build
+    web:
+      payload_path: dist-web
+      runtime_entry: payload/index.html
+      build_command: pnpm run build:web
+local_development:
+  electron:
+    renderer_origin: http://127.0.0.1:4534
+  web:
+    command: pnpm run dev:web
+    local_port: 4534
+safety_profile:
+  intended_audience: general
+  content_descriptors: []
+  ai:
+    direct_interaction: true
+    interaction_notice: present
+    risk_features: []
+    subject_notice: not-applicable
+    outputs:
+      - modality: text
+        exposure: exportable
+        publication_control: not-applicable
+        in_product_notice: present
+        export_visible_marking: absent
+        machine_readable_marking: absent
+  data_practices:
+    publisher_direct_external_network: false
+    telemetry: []
+    third_party_account: none
+    user_content_sharing: none
+    commercial_features: []
+    sensitive_data_categories: []
+  high_impact_decision_uses: []
+metadata:
+  icon: assets/icon.png
+  author: Jellyfin Contributors (jellyfin/jellyfin); Nimi adaptation contributors
+  homepage_url: https://github.com/nimiplatform/jellyfin
+  support_url: https://github.com/nimiplatform/jellyfin/issues
