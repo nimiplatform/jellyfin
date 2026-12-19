@@ -4,50 +4,51 @@ profile: standalone
 app_id: io.github.nimiplatform.jellyfin
 public_slug: jellyfin
 carriers:
-  - managed-web
-  - web
-routing_mode: spa
+  - native
 surface_tone: auto
 access_mode: guest-preview
 locales:
   en:
     display_name: Jellyfin
-    summary: Personal Home Cinema & Media Theater with Continue Watching resume rails, local video playback, real WebVTT/SRT subtitle synchronization, timestamped film study notes, .jellyfin-catalog.json and M3U8 portability, and an on-demand AI Film Curator.
+    summary: Real Jellyfin Media Companion for Desktop that connects directly to your self-hosted Jellyfin server over the official REST API with scoped media proxying, Range streaming, watch-progress sync, Cinema Copilot, and cross-app media integration.
   zh:
-    display_name: Jellyfin 私人家庭影院
-    summary: 本地优先私人家庭影院与媒体播放工作台，内置精准续播进度条、本地视频与 WebVTT/SRT 实时同步字幕、带时间戳的观影笔记、.jellyfin-catalog.json 与 M3U8 歌单导入导出，以及按需 AI 策展影评助手。
+    display_name: Jellyfin 媒体伴侣
+    summary: 原生桌面版 Jellyfin 媒体伴侣客户端，通过官方 Jellyfin REST API 直连您自建的 Jellyfin 服务器，支持受控代理流式播放与续播同步、按需 Cinema Copilot 影剧助手以及跨应用媒体集成。
 app_access:
   - runtime.consume
   - integration.provide
 ai_slots:
-  - slot_id: cinema_curator
+  - slot_id: curator
     capability_contract: text.generate
-    label: AI Film Curator & Watchlist Concierge
-    description: Curates tailored movie and double-feature recommendations, collection notes, and watch-party discussion prompts on demand from your local cinema library.
-    required: false
-remote_access:
-  mode: direct
+    label: Cinema Copilot & Curator
+    description: Grounds Tonight's Pick mood recommendations, spoiler-free Previously On episode recaps, and watch-queue curation in your connected Jellyfin server library and watch progress.
+    required: true
 storage_policy:
-  kind: nimi-mediated-default
-build:
-  output_dir: dist/renderer
-  build_command: pnpm run build
-  test_command: pnpm run test:app
-  targets:
-    desktop-universal:
-      payload_path: dist/renderer
-      runtime_entry: payload/index.html
-      build_command: pnpm run build
-    web:
-      payload_path: dist-web
-      runtime_entry: payload/index.html
-      build_command: pnpm run build:web
+  kind: app-owned-os-storage
+  os_storage_disclosure:
+    - path_pattern: Electron userData within the Nimi host profile (jellyfin-companion/connection.json)
+      purpose: Stores your configured Jellyfin server URL, server metadata, device identifier, user ID, and session token or API key used by the scoped main-process proxy
+      expected_size_band: Under 64 KiB
+    - path_pattern: Electron userData within the Nimi host profile (jellyfin-companion/proxy-allowlist.json)
+      purpose: Machine-local allowlist of the user-configured HTTP/HTTPS Jellyfin server origin permitted through the scoped main-process proxy
+      expected_size_band: Under 64 KiB
 local_development:
   electron:
     renderer_origin: http://127.0.0.1:4534
-  web:
-    command: pnpm run dev:web
-    local_port: 4534
+    host_source_directory: src-electron
+build:
+  output_dir: dist/renderer
+  build_command: pnpm run build:electron:production
+  test_command: pnpm run test:app
+  targets:
+    windows-x86_64:
+      payload_path: dist-electron-package/jellyfin-nimi-shell-win32-x64
+      runtime_entry: payload/jellyfin-nimi-shell.exe
+      build_command: pnpm run build:electron:production
+    macos-aarch64:
+      payload_path: dist-electron-package/jellyfin-nimi-shell-darwin-arm64
+      runtime_entry: payload/jellyfin-nimi-shell.app/Contents/MacOS/jellyfin-nimi-shell
+      build_command: pnpm run build:electron:production
 safety_profile:
   intended_audience: general
   content_descriptors: []
@@ -58,15 +59,15 @@ safety_profile:
     subject_notice: not-applicable
     outputs:
       - modality: text
-        exposure: exportable
+        exposure: in-app-only
         publication_control: not-applicable
         in_product_notice: present
-        export_visible_marking: absent
+        export_visible_marking: not-applicable
         machine_readable_marking: absent
   data_practices:
-    publisher_direct_external_network: false
+    publisher_direct_external_network: true
     telemetry: []
-    third_party_account: none
+    third_party_account: required
     user_content_sharing: none
     commercial_features: []
     sensitive_data_categories: []

@@ -61,10 +61,8 @@ export interface PassiveNimiLifecycleCallbacks {
 
 /**
  * Passively attaches lifecycle listeners to the sibling `<nimi-shell>`.
- * - NEVER calls `requireNimiRuntime` on boot.
- * - Retains all local media items, playback resume positions, subtitle cues, and watch notes
- *   across `nimi:scope-change({ scope: null, retained: true })`, manual disconnect, and sign-out,
- *   only aborting in-flight AI turns.
+ * Never calls `requireNimiRuntime` on boot and never disrupts the user's
+ * connected Jellyfin server session or playback.
  */
 export function attachPassiveNimiLifecycle(
   callbacks: PassiveNimiLifecycleCallbacks = {},
@@ -85,8 +83,8 @@ export function attachPassiveNimiLifecycle(
       abortAllActiveNimiOperations();
       callbacks.onAbortInFlightWork?.();
       if (
-        detail?.retained === false &&
-        (detail.reason === 'signed-out' || detail.reason === 'revoked')
+        detail?.retained === false
+        && (detail.reason === 'signed-out' || detail.reason === 'revoked')
       ) {
         callbacks.onAccountSessionCleared?.();
       } else {
@@ -127,7 +125,7 @@ export function attachPassiveNimiLifecycle(
     void waitForNimiShell({ timeoutMs: 8_000 })
       .then((shell) => bind(shell))
       .catch(() => {
-        // Standalone offline or test environment without custom element upgrade.
+        // Standalone test environment without custom element upgrade.
       });
   }
 

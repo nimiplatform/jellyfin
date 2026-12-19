@@ -1,452 +1,665 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Clapperboard, Library, Moon, Sparkles, Sun } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  exportCatalogToM3U8,
-  exportJellyfinCatalogJson,
-  parseJellyfinCatalogJson,
-  parseM3U8Playlist,
-} from '@/core/catalog-io';
+  Film,
+  FolderOpen,
+  Home,
+  Loader2,
+  LogOut,
+  Music,
+  RefreshCw,
+  Search,
+  Server,
+  Sparkles,
+  Tv,
+  X,
+} from 'lucide-react';
 import {
-  addMediaItem,
-  addWatchNote,
-  deleteWatchNote,
-  loadJellyfinState,
-  mergeImportedItems,
-  saveJellyfinState,
-  toggleFavorite,
-  toggleWatched,
-  updateItemLocalFile,
-  updateItemSubtitles,
-  updateResumePosition,
-} from '@/core/storage';
+  fetchContinueWatching,
+  fetchLibraryItems,
+  fetchUserViews,
+  getJellyfinHostBridge,
+} from '@/core/jellyfin-api';
 import type {
-  CuratedFilmPlan,
-  JellyfinState,
-  MediaItem,
-  PlaybackSpeed,
-} from '@/core/types';
-import { buildCatalogItemFromCuratedPlan } from '@/nimi/curator';
-import { attachJellyfinLibraryIntegrationProvider } from '@/nimi/library-provider';
-import {
-  attachPassiveNimiLifecycle,
-  type RequireRuntimeFn,
-} from '@/nimi/runtime';
-import { AddMediaModal } from './components/AddMediaModal';
-import { FilmCuratorDrawer } from './components/FilmCuratorDrawer';
+  ConnectedJellyfinSession,
+  JellyfinBaseItem,
+  JellyfinLibraryView,
+} from '@/core/jellyfin-types';
+import type { CinemaCopilotMode } from '@/nimi/cinema-copilot';
+import { attachPassiveNimiLifecycle } from '@/nimi/runtime';
+import { CinemaCopilotDrawer } from './components/CinemaCopilotDrawer';
+import { ConnectServerView } from './components/ConnectServerView';
+import { ItemDetailView } from './components/ItemDetailView';
 import { JellyfinLogo } from './components/JellyfinLogo';
-import { LibraryWorkspace } from './components/LibraryWorkspace';
-import { TheaterWorkspace } from './components/TheaterWorkspace';
+import { MediaPlayerView } from './components/MediaPlayerView';
+import { MediaPoster } from './components/MediaPoster';
 
-type ActiveView = 'library' | 'theater';
+type ActiveRoute =
+  | { readonly kind: 'home' }
+  | { readonly kind: 'library'; readonly library: JellyfinLibraryView }
+  | { readonly kind: 'search'; readonly query: string }
+  | { readonly kind: 'detail'; readonly itemId: string }
+  | { readonly kind: 'player'; readonly item: JellyfinBaseItem; readonly startSeconds: number };
 
-interface AppProps {
-  readonly requireRuntimeFn?: RequireRuntimeFn;
+function libraryIcon(collectionType?: string) {
+  switch (collectionType?.toLowerCase()) {
+    case 'movies':
+      return <Film className="h-4 w-4 shrink-0" />;
+    case 'tvshows':
+      return <Tv className="h-4 w-4 shrink-0" />;
+    case 'music':
+      return <Music className="h-4 w-4 shrink-0" />;
+    default:
+      return <FolderOpen className="h-4 w-4 shrink-0" />;
+  }
 }
 
-function triggerDownload(filename: string, content: string, mimeType: string): void {
-  const blob = new Blob([content], { type: mimeType });
-  const url = URL.createObjectURL(blob);
-  const anchor = document.createElement('a');
-  anchor.href = url;
-  anchor.download = filename;
-  anchor.click();
-  URL.revokeObjectURL(url);
-}
+export const App: React.FC = () => {
+  const [bootLoading, setBootLoading] = useState(true);
+  const [session, setSession] = useState<ConnectedJellyfinSession | null>(null);
+  const [switchingServer, setSwitchingServer] = useState(false);
 
-export const App: React.FC<AppProps> = ({ requireRuntimeFn }) => {
-  const [state, setState] = useState<JellyfinState>(() => loadJellyfinState());
-  const [activeView, setActiveView] = useState<ActiveView>('library');
-  const [aiDrawerOpen, setAiDrawerOpen] = useState(false);
-  const [addModalOpen, setAddModalOpen] = useState(false);
-  const [importNotice, setImportNotice] = useState<{
-    readonly kind: 'ok' | 'err';
-    readonly text: string;
-  } | null>(null);
+  const [libraries, setLibraries] = useState<readonly JellyfinLibraryView[]>([]);
+  const [continueWatching, setContinueWatching] = useState<readonly JellyfinBaseItem[]>([]);
+  const [browseItems, setBrowseItems] = useState<readonly JellyfinBaseItem[]>([]);
+  const [totalBrowseCount, setTotalBrowseCount] = useState(0);
+  const [loadingContent, setLoadingContent] = useState(false);
+  const [contentError, setContentError] = useState<string | null>(null);
 
-  // Ephemeral local ObjectURLs for dropped browser video files (keyed by itemId)
-  const [localVideoMap, setLocalVideoMap] = useState<
-    Record<string, { readonly url: string; readonly name: string }>
-  >({});
-  const stateRef = useRef<JellyfinState>(state);
-  const localVideoMapRef = useRef(localVideoMap);
+  const [route, setRoute] = useState<ActiveRoute>({ kind: 'home' });
+  const [previousBrowseRoute, setPreviousBrowseRoute] = useState<ActiveRoute>({ kind: 'home' });
+  const [searchInput, setSearchInput] = useState('');
 
-  useEffect(() => {
-    stateRef.current = state;
-    saveJellyfinState(state);
-  }, [state]);
-
-  useEffect(() => {
-    localVideoMapRef.current = localVideoMap;
-  }, [localVideoMap]);
-
-  // Revoke any created local video ObjectURLs on unmount
-  useEffect(() => {
-    return () => {
-      for (const entry of Object.values(localVideoMapRef.current)) {
-        URL.revokeObjectURL(entry.url);
-      }
-    };
-  }, []);
-
-  // Passively attach Nimi v2 lifecycle & integration provider (NEVER calls requireNimiRuntime on boot).
-  // Retains all local cinema items, resume timestamps, subtitles, and watch notes across disconnects.
-  useEffect(() => {
-    const detachLifecycle = attachPassiveNimiLifecycle();
-    const detachIntegration = attachJellyfinLibraryIntegrationProvider({
-      reader: { readState: () => stateRef.current },
-    });
-    return () => {
-      detachLifecycle();
-      detachIntegration();
-    };
-  }, []);
-
-  const activeItem = useMemo(
-    () =>
-      state.items.find((item) => item.id === state.activeItemId) ??
-      state.items[0],
-    [state.items, state.activeItemId],
-  );
-
-  const handlePlayInTheater = useCallback((itemId: string) => {
-    setState((prev) => ({ ...prev, activeItemId: itemId }));
-    setActiveView('theater');
-  }, []);
-
-  const handleSelectItem = useCallback((itemId: string) => {
-    setState((prev) => ({ ...prev, activeItemId: itemId }));
-  }, []);
-
-  const handleUpdateResume = useCallback((itemId: string, seconds: number) => {
-    setState((prev) => updateResumePosition(prev, itemId, seconds));
-  }, []);
-
-  const handleToggleFavorite = useCallback((itemId: string) => {
-    setState((prev) => toggleFavorite(prev, itemId));
-  }, []);
-
-  const handleToggleWatched = useCallback((itemId: string) => {
-    setState((prev) => toggleWatched(prev, itemId));
-  }, []);
-
-  const handleChangeSpeed = useCallback((speed: PlaybackSpeed) => {
-    setState((prev) => ({ ...prev, playbackSpeed: speed }));
-  }, []);
-
-  const handleToggleSubtitles = useCallback(() => {
-    setState((prev) => ({ ...prev, subtitlesEnabled: !prev.subtitlesEnabled }));
-  }, []);
-
-  const handleLoadLocalVideo = useCallback((itemId: string, file: File) => {
-    const objectUrl = URL.createObjectURL(file);
-    setLocalVideoMap((prev) => {
-      const existing = prev[itemId];
-      if (existing) URL.revokeObjectURL(existing.url);
-      return {
-        ...prev,
-        [itemId]: { url: objectUrl, name: file.name },
-      };
-    });
-    setState((prev) => updateItemLocalFile(prev, itemId, file.name));
-  }, []);
-
-  const handleUpdateLocalDuration = useCallback(
-    (itemId: string, fileName: string, durationSec: number) => {
-      setState((prev) => updateItemLocalFile(prev, itemId, fileName, durationSec));
-    },
+  const [copilotOpen, setCopilotOpen] = useState(false);
+  const [copilotMode, setCopilotMode] = useState<CinemaCopilotMode>('tonights-pick');
+  const [copilotFocusItem, setCopilotFocusItem] = useState<JellyfinBaseItem | null>(null);
+  const [copilotRelatedEpisodes, setCopilotRelatedEpisodes] = useState<readonly JellyfinBaseItem[]>(
     [],
   );
 
-  const handleLoadSubtitles = useCallback(
-    (itemId: string, vttContent: string) => {
-      setState((prev) => updateItemSubtitles(prev, itemId, vttContent));
-    },
-    [],
-  );
+  // Passive Nimi lifecycle listener — never calls requireNimiRuntime on boot.
+  useEffect(() => attachPassiveNimiLifecycle(), []);
 
-  const handleAddNote = useCallback(
-    (itemId: string, timestampSec: number, text: string, author: string) => {
-      setState((prev) => addWatchNote(prev, itemId, timestampSec, text, author));
-    },
-    [],
-  );
-
-  const handleDeleteNote = useCallback((itemId: string, noteId: string) => {
-    setState((prev) => deleteWatchNote(prev, itemId, noteId));
-  }, []);
-
-  const handleAddLocalMediaItem = useCallback(
-    (item: MediaItem, localVideoFile?: File) => {
-      setState((prev) => addMediaItem(prev, item));
-      if (localVideoFile) {
-        const objectUrl = URL.createObjectURL(localVideoFile);
-        setLocalVideoMap((prev) => ({
-          ...prev,
-          [item.id]: { url: objectUrl, name: localVideoFile.name },
-        }));
-        setActiveView('theater');
-      }
-    },
-    [],
-  );
-
-  const handleSaveCuratedPlan = useCallback((plan: CuratedFilmPlan): MediaItem => {
-    const newItem = buildCatalogItemFromCuratedPlan(plan);
-    setState((prev) => addMediaItem(prev, newItem));
-    return newItem;
-  }, []);
-
-  const handleExportCatalogJson = useCallback(() => {
-    const json = exportJellyfinCatalogJson(stateRef.current);
-    triggerDownload(
-      'home-cinema.jellyfin-catalog.json',
-      json,
-      'application/json;charset=utf-8',
-    );
-  }, []);
-
-  const handleExportM3U8 = useCallback(() => {
-    const m3u8 = exportCatalogToM3U8(
-      stateRef.current.items,
-      stateRef.current.serverName,
-    );
-    triggerDownload(
-      'jellyfin-home-cinema.m3u8',
-      m3u8,
-      'application/vnd.apple.mpegurl;charset=utf-8',
-    );
-  }, []);
-
-  const handleImportFile = useCallback(async (file: File) => {
-    try {
-      const content = await file.text();
-      const lower = file.name.toLowerCase();
-      let importedItems: readonly MediaItem[];
-      let serverName: string | undefined;
-
-      if (lower.endsWith('.m3u8') || lower.endsWith('.m3u') || content.trimStart().startsWith('#EXTM3U')) {
-        importedItems = parseM3U8Playlist(content);
-      } else {
-        const result = parseJellyfinCatalogJson(content);
-        importedItems = result.items;
-        serverName = result.serverName;
-      }
-
-      let addedCount = 0;
-      setState((prev) => {
-        const merged = mergeImportedItems(prev, importedItems, serverName);
-        addedCount = merged.addedCount;
-        return merged.state;
-      });
-      setImportNotice({
-        kind: 'ok',
-        text:
-          addedCount > 0
-            ? `Imported ${addedCount} new title${addedCount === 1 ? '' : 's'} from ${file.name}.`
-            : `All ${importedItems.length} title${importedItems.length === 1 ? '' : 's'} in ${file.name} are already in your library.`,
-      });
-    } catch (error) {
-      setImportNotice({
-        kind: 'err',
-        text: error instanceof Error ? error.message : 'Could not import catalog file.',
-      });
+  // Load persisted Jellyfin server session from main-process store on launch.
+  useEffect(() => {
+    let active = true;
+    const host = getJellyfinHostBridge();
+    if (!host) {
+      setBootLoading(false);
+      return;
     }
+    void host
+      .getConnection()
+      .then((saved) => {
+        if (active) {
+          setSession(saved);
+        }
+      })
+      .catch(() => {
+        if (active) {
+          setSession(null);
+        }
+      })
+      .finally(() => {
+        if (active) {
+          setBootLoading(false);
+        }
+      });
+
+    return () => {
+      active = false;
+    };
   }, []);
 
-  const activeLocalVideo = activeItem ? localVideoMap[activeItem.id] : undefined;
+  // Global Alt+J shortcut for on-demand Cinema Copilot drawer when connected.
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.altKey && (event.key === 'j' || event.key === 'J')) {
+        if (!session) return;
+        event.preventDefault();
+        setCopilotOpen((prev) => !prev);
+      } else if (event.key === 'Escape' && copilotOpen) {
+        setCopilotOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [session, copilotOpen]);
+
+  const loadHomeAndLibraries = useCallback(
+    async (activeSession: ConnectedJellyfinSession, signal?: AbortSignal) => {
+      setLoadingContent(true);
+      setContentError(null);
+      try {
+        const [views, resume, latest] = await Promise.all([
+          fetchUserViews(activeSession, fetch, signal),
+          fetchContinueWatching(activeSession, { limit: 16 }, fetch, signal),
+          fetchLibraryItems(
+            activeSession,
+            {
+              recursive: true,
+              includeItemTypes: ['Movie', 'Series', 'MusicAlbum'],
+              sortBy: 'DateCreated',
+              sortOrder: 'Descending',
+              limit: 24,
+            },
+            fetch,
+            signal,
+          ),
+        ]);
+        if (!signal?.aborted) {
+          setLibraries(views);
+          setContinueWatching(resume);
+          setBrowseItems(latest.Items);
+          setTotalBrowseCount(latest.TotalRecordCount);
+        }
+      } catch (error) {
+        if (!signal?.aborted) {
+          setContentError(
+            error instanceof Error ? error.message : 'Unable to fetch Jellyfin libraries.',
+          );
+        }
+      } finally {
+        if (!signal?.aborted) {
+          setLoadingContent(false);
+        }
+      }
+    },
+    [],
+  );
+
+  const loadRouteItems = useCallback(
+    async (activeSession: ConnectedJellyfinSession, targetRoute: ActiveRoute, signal?: AbortSignal) => {
+      if (targetRoute.kind === 'home') {
+        await loadHomeAndLibraries(activeSession, signal);
+        return;
+      }
+      if (targetRoute.kind === 'library') {
+        setLoadingContent(true);
+        setContentError(null);
+        try {
+          const resp = await fetchLibraryItems(
+            activeSession,
+            {
+              parentId: targetRoute.library.Id,
+              recursive: false,
+              sortBy: 'SortName',
+              sortOrder: 'Ascending',
+              limit: 80,
+            },
+            fetch,
+            signal,
+          );
+          if (!signal?.aborted) {
+            setBrowseItems(resp.Items);
+            setTotalBrowseCount(resp.TotalRecordCount);
+          }
+        } catch (error) {
+          if (!signal?.aborted) {
+            setContentError(
+              error instanceof Error ? error.message : 'Unable to load library items.',
+            );
+          }
+        } finally {
+          if (!signal?.aborted) {
+            setLoadingContent(false);
+          }
+        }
+        return;
+      }
+      if (targetRoute.kind === 'search') {
+        setLoadingContent(true);
+        setContentError(null);
+        try {
+          const resp = await fetchLibraryItems(
+            activeSession,
+            {
+              searchTerm: targetRoute.query,
+              includeItemTypes: ['Movie', 'Series', 'Episode', 'MusicAlbum', 'Audio', 'BoxSet'],
+              limit: 60,
+            },
+            fetch,
+            signal,
+          );
+          if (!signal?.aborted) {
+            setBrowseItems(resp.Items);
+            setTotalBrowseCount(resp.TotalRecordCount);
+          }
+        } catch (error) {
+          if (!signal?.aborted) {
+            setContentError(error instanceof Error ? error.message : 'Search request failed.');
+          }
+        } finally {
+          if (!signal?.aborted) {
+            setLoadingContent(false);
+          }
+        }
+      }
+    },
+    [loadHomeAndLibraries],
+  );
+
+  useEffect(() => {
+    if (!session || route.kind === 'detail' || route.kind === 'player') {
+      return;
+    }
+    const controller = new AbortController();
+    void loadRouteItems(session, route, controller.signal);
+    return () => controller.abort();
+  }, [session, route, loadRouteItems]);
+
+  const refreshResumeState = useCallback(() => {
+    if (!session) return;
+    void fetchContinueWatching(session, { limit: 16 })
+      .then((items) => setContinueWatching(items))
+      .catch(() => undefined);
+  }, [session]);
+
+  const handleConnected = (nextSession: ConnectedJellyfinSession) => {
+    setSession(nextSession);
+    setSwitchingServer(false);
+    setRoute({ kind: 'home' });
+    setPreviousBrowseRoute({ kind: 'home' });
+    setSearchInput('');
+    setCopilotFocusItem(null);
+    setCopilotRelatedEpisodes([]);
+  };
+
+  const handleDisconnect = async () => {
+    const host = getJellyfinHostBridge();
+    if (host) {
+      await host.disconnect().catch(() => undefined);
+    }
+    setSession(null);
+    setSwitchingServer(false);
+    setLibraries([]);
+    setContinueWatching([]);
+    setBrowseItems([]);
+    setRoute({ kind: 'home' });
+    setCopilotOpen(false);
+    setCopilotFocusItem(null);
+    setCopilotRelatedEpisodes([]);
+  };
+
+  const openItemDetail = (item: JellyfinBaseItem) => {
+    if (route.kind === 'home' || route.kind === 'library' || route.kind === 'search') {
+      setPreviousBrowseRoute(route);
+    }
+    setCopilotFocusItem(item);
+    setCopilotRelatedEpisodes([]);
+    setRoute({ kind: 'detail', itemId: item.Id });
+  };
+
+  const startPlayback = (item: JellyfinBaseItem, startSeconds = 0) => {
+    setCopilotFocusItem(item);
+    setRoute({ kind: 'player', item, startSeconds });
+  };
+
+  const handleSearchSubmit = (event: React.FormEvent) => {
+    event.preventDefault();
+    const query = searchInput.trim();
+    if (!query) {
+      setRoute({ kind: 'home' });
+      return;
+    }
+    setRoute({ kind: 'search', query });
+  };
+
+  const copilotContext = useMemo(
+    () => ({
+      serverName: session?.serverName ?? 'Jellyfin',
+      serverVersion: session?.serverVersion,
+      libraries,
+      continueWatching,
+      libraryItems: browseItems,
+      focusedItem: copilotFocusItem,
+      relatedEpisodes: copilotRelatedEpisodes,
+    }),
+    [
+      session?.serverName,
+      session?.serverVersion,
+      libraries,
+      continueWatching,
+      browseItems,
+      copilotFocusItem,
+      copilotRelatedEpisodes,
+    ],
+  );
+
+  if (bootLoading) {
+    return (
+      <div className="flex h-full items-center justify-center text-sm text-[var(--jf-text-muted)]">
+        <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+        Loading Jellyfin Companion...
+      </div>
+    );
+  }
+
+  if (!session || switchingServer) {
+    return (
+      <ConnectServerView
+        initialServerUrl={session?.serverUrl ?? ''}
+        onConnected={handleConnected}
+        onCancelSwitch={session ? () => setSwitchingServer(false) : undefined}
+      />
+    );
+  }
 
   return (
-    <div
-      className={`flex min-h-full flex-col ${
-        state.theme === 'light' ? 'jf-light' : ''
-      }`}
-      style={{
-        backgroundColor: 'var(--jf-bg)',
-        color: 'var(--jf-text)',
-      }}
-    >
-      {/* Clean Jellyfin Home Cinema Top Bar (Zero permanent Nimi status chrome) */}
-      <header
-        className="sticky top-0 z-30 border-b backdrop-blur-md"
-        style={{
-          backgroundColor:
-            state.theme === 'dark'
-              ? 'rgba(11, 12, 18, 0.88)'
-              : 'rgba(255, 255, 255, 0.9)',
-          borderColor: 'var(--jf-border)',
-        }}
-      >
-        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
-          {/* Brand */}
-          <div className="flex items-center gap-2.5">
-            <JellyfinLogo size={28} />
-            <div>
-              <div className="flex items-center gap-2">
-                <h1 className="text-sm font-bold tracking-tight">Jellyfin</h1>
-                <span
-                  data-testid="jf-item-count"
-                  className="rounded-full border px-2 py-0.5 text-[11px] font-semibold"
-                  style={{
-                    backgroundColor: 'var(--jf-surface-muted)',
-                    borderColor: 'var(--jf-border)',
-                    color: 'var(--jf-cyan)',
-                  }}
-                >
-                  {state.items.length} titles
-                </span>
-              </div>
-              <p
-                className="text-[11px] leading-tight"
-                style={{ color: 'var(--jf-text-muted)' }}
-              >
-                {state.serverName}
-              </p>
-            </div>
-          </div>
-
-          {/* Primary Navigation */}
-          <nav
-            aria-label="Primary Workspace Views"
-            className="flex items-center rounded-xl border p-1"
-            style={{
-              backgroundColor: 'var(--jf-surface)',
-              borderColor: 'var(--jf-border)',
+    <div className="flex h-full flex-col overflow-hidden bg-[var(--jf-bg)] text-[var(--jf-text)]">
+      <header className="flex shrink-0 items-center justify-between gap-3 border-b border-[var(--jf-border)] bg-[var(--jf-bg-elevated)] px-4 py-2.5">
+        <div className="flex min-w-0 items-center gap-3">
+          <button
+            type="button"
+            onClick={() => {
+              setSearchInput('');
+              setRoute({ kind: 'home' });
             }}
+            className="flex items-center gap-2.5 text-left focus:outline-none"
           >
-            <button
-              type="button"
-              data-testid="jf-nav-library"
-              onClick={() => setActiveView('library')}
-              className="inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-colors"
-              style={
-                activeView === 'library'
-                  ? {
-                      backgroundColor: 'var(--jf-accent-soft)',
-                      color: 'var(--jf-cyan)',
-                    }
-                  : { color: 'var(--jf-text-muted)' }
-              }
-            >
-              <Library className="h-3.5 w-3.5" />
-              <span>Library</span>
-            </button>
-            <button
-              type="button"
-              data-testid="jf-nav-theater"
-              onClick={() => setActiveView('theater')}
-              className="inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-colors"
-              style={
-                activeView === 'theater'
-                  ? {
-                      backgroundColor: 'var(--jf-accent-soft)',
-                      color: 'var(--jf-cyan)',
-                    }
-                  : { color: 'var(--jf-text-muted)' }
-              }
-            >
-              <Clapperboard className="h-3.5 w-3.5" />
-              <span>Theater</span>
-            </button>
-          </nav>
+            <JellyfinLogo size={26} />
+            <div className="min-w-0">
+              <div className="truncate text-sm font-bold leading-tight text-[var(--jf-text)]">
+                {session.serverName}
+              </div>
+              <div className="truncate text-[11px] text-[var(--jf-text-muted)]">
+                {session.username} · v{session.serverVersion || 'Jellyfin'}
+              </div>
+            </div>
+          </button>
+        </div>
 
-          {/* Actions: Theme + On-Demand AI Film Curator */}
-          <div className="flex items-center gap-2">
+        <form onSubmit={handleSearchSubmit} className="relative flex-1 max-w-md">
+          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--jf-text-muted)]" />
+          <input
+            type="search"
+            value={searchInput}
+            onChange={(e) => setSearchInput(e.target.value)}
+            placeholder={`Search ${session.serverName}...`}
+            aria-label="Search Jellyfin server"
+            className="w-full rounded-lg border border-[var(--jf-border)] bg-[var(--jf-surface)] py-1.5 pl-9 pr-8 text-sm text-[var(--jf-text)] placeholder:text-[var(--jf-text-muted)]/60 focus:border-[var(--jf-cyan)] focus:outline-none"
+          />
+          {searchInput && (
             <button
               type="button"
-              onClick={() =>
-                setState((prev) => ({
-                  ...prev,
-                  theme: prev.theme === 'dark' ? 'light' : 'dark',
-                }))
-              }
-              aria-label={
-                state.theme === 'dark'
-                  ? 'Switch to Daylight mode'
-                  : 'Switch to Cinema Dark mode'
-              }
-              className="rounded-xl border p-2 transition-colors"
-              style={{
-                backgroundColor: 'var(--jf-surface)',
-                borderColor: 'var(--jf-border)',
-                color: 'var(--jf-text-muted)',
+              onClick={() => {
+                setSearchInput('');
+                if (route.kind === 'search') {
+                  setRoute({ kind: 'home' });
+                }
               }}
+              aria-label="Clear search"
+              className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-0.5 text-[var(--jf-text-muted)] hover:text-[var(--jf-text)]"
             >
-              {state.theme === 'dark' ? (
-                <Sun className="h-4 w-4" />
-              ) : (
-                <Moon className="h-4 w-4" />
-              )}
+              <X className="h-3.5 w-3.5" />
             </button>
+          )}
+        </form>
 
-            <button
-              type="button"
-              data-testid="jf-open-ai-btn"
-              onClick={() => setAiDrawerOpen(true)}
-              className="jf-gradient-bg inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold text-white shadow-xs transition-opacity hover:opacity-95"
-            >
-              <Sparkles className="h-3.5 w-3.5" />
-              <span>AI Curator</span>
-            </button>
-          </div>
+        <div className="flex shrink-0 items-center gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              setCopilotMode('tonights-pick');
+              setCopilotOpen(true);
+            }}
+            title="Cinema Copilot (Alt+J)"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--jf-accent-border)] bg-[var(--jf-accent-soft)] px-3 py-1.5 text-xs font-semibold text-[var(--jf-cyan)] hover:opacity-90"
+          >
+            <Sparkles className="h-3.5 w-3.5" />
+            Cinema Copilot
+          </button>
+
+          <button
+            type="button"
+            onClick={() => void loadRouteItems(session, route)}
+            title="Refresh from Jellyfin server"
+            aria-label="Refresh from Jellyfin server"
+            className="rounded-lg border border-[var(--jf-border)] bg-[var(--jf-surface)] p-1.5 text-[var(--jf-text-muted)] hover:bg-[var(--jf-surface-hover)] hover:text-[var(--jf-text)]"
+          >
+            <RefreshCw className={`h-4 w-4 ${loadingContent ? 'animate-spin' : ''}`} />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setSwitchingServer(true)}
+            title="Switch Jellyfin Server"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--jf-border)] bg-[var(--jf-surface)] px-2.5 py-1.5 text-xs font-medium text-[var(--jf-text-muted)] hover:bg-[var(--jf-surface-hover)] hover:text-[var(--jf-text)]"
+          >
+            <Server className="h-3.5 w-3.5" />
+            Switch
+          </button>
+
+          <button
+            type="button"
+            onClick={() => void handleDisconnect()}
+            title="Disconnect from Jellyfin Server"
+            aria-label="Disconnect"
+            className="inline-flex items-center gap-1 rounded-lg border border-[var(--jf-border)] bg-[var(--jf-surface)] px-2.5 py-1.5 text-xs font-medium text-[var(--jf-text-muted)] hover:border-rose-500/40 hover:text-[var(--jf-rose)]"
+          >
+            <LogOut className="h-3.5 w-3.5" />
+            Disconnect
+          </button>
         </div>
       </header>
 
-      {/* Main Content */}
-      <main className="flex-1">
-        {activeView === 'library' ? (
-          <LibraryWorkspace
-            items={state.items}
-            activeItemId={activeItem.id}
-            onPlayInTheater={handlePlayInTheater}
-            onToggleFavorite={handleToggleFavorite}
-            onToggleWatched={handleToggleWatched}
-            onOpenAddModal={() => setAddModalOpen(true)}
-            onExportCatalogJson={handleExportCatalogJson}
-            onExportM3U8={handleExportM3U8}
-            onImportFile={handleImportFile}
-            importNotice={importNotice}
+      <div className="flex min-h-0 flex-1 overflow-hidden">
+        {route.kind !== 'player' && (
+          <nav
+            aria-label="Jellyfin libraries"
+            className="flex w-56 shrink-0 flex-col gap-1 overflow-y-auto border-r border-[var(--jf-border)] bg-[var(--jf-bg-elevated)] p-3"
+          >
+            <button
+              type="button"
+              onClick={() => setRoute({ kind: 'home' })}
+              className={`flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm font-medium transition-colors ${
+                route.kind === 'home'
+                  ? 'bg-[var(--jf-accent-soft)] text-[var(--jf-cyan)]'
+                  : 'text-[var(--jf-text-muted)] hover:bg-[var(--jf-surface-hover)] hover:text-[var(--jf-text)]'
+              }`}
+            >
+              <Home className="h-4 w-4 shrink-0" />
+              Home
+            </button>
+
+            <div className="mt-3 px-3 text-[11px] font-semibold uppercase tracking-wider text-[var(--jf-text-muted)]">
+              Libraries
+            </div>
+
+            {libraries.length === 0 && !loadingContent ? (
+              <div className="px-3 py-2 text-xs text-[var(--jf-text-muted)]">
+                No libraries returned by server.
+              </div>
+            ) : (
+              libraries.map((lib) => {
+                const active = route.kind === 'library' && route.library.Id === lib.Id;
+                return (
+                  <button
+                    key={lib.Id}
+                    type="button"
+                    onClick={() => setRoute({ kind: 'library', library: lib })}
+                    className={`flex items-center gap-2.5 rounded-lg px-3 py-2 text-left text-sm font-medium transition-colors ${
+                      active
+                        ? 'bg-[var(--jf-accent-soft)] text-[var(--jf-cyan)]'
+                        : 'text-[var(--jf-text-muted)] hover:bg-[var(--jf-surface-hover)] hover:text-[var(--jf-text)]'
+                    }`}
+                  >
+                    {libraryIcon(lib.CollectionType)}
+                    <span className="truncate">{lib.Name}</span>
+                  </button>
+                );
+              })
+            )}
+          </nav>
+        )}
+
+        {route.kind === 'player' ? (
+          <MediaPlayerView
+            session={session}
+            item={route.item}
+            startSeconds={route.startSeconds}
+            onClose={() => setRoute({ kind: 'detail', itemId: route.item.Id })}
+            onProgressSynced={refreshResumeState}
+          />
+        ) : route.kind === 'detail' ? (
+          <ItemDetailView
+            session={session}
+            itemId={route.itemId}
+            onBack={() => setRoute(previousBrowseRoute)}
+            onPlay={startPlayback}
+            onOpenItem={openItemDetail}
+            onOpenCopilot={(mode, item, related) => {
+              setCopilotFocusItem(item);
+              setCopilotRelatedEpisodes(related);
+              setCopilotMode(mode);
+              setCopilotOpen(true);
+            }}
+            onItemMutated={refreshResumeState}
           />
         ) : (
-          <TheaterWorkspace
-            item={activeItem}
-            allItems={state.items}
-            playbackSpeed={state.playbackSpeed}
-            subtitlesEnabled={state.subtitlesEnabled}
-            localVideoUrl={activeLocalVideo?.url ?? null}
-            localVideoName={activeLocalVideo?.name ?? null}
-            onSelectItem={handleSelectItem}
-            onUpdateResume={handleUpdateResume}
-            onChangeSpeed={handleChangeSpeed}
-            onToggleSubtitles={handleToggleSubtitles}
-            onToggleFavorite={handleToggleFavorite}
-            onToggleWatched={handleToggleWatched}
-            onLoadLocalVideo={handleLoadLocalVideo}
-            onUpdateLocalDuration={handleUpdateLocalDuration}
-            onLoadSubtitles={handleLoadSubtitles}
-            onAddNote={handleAddNote}
-            onDeleteNote={handleDeleteNote}
-            onExportCatalogJson={handleExportCatalogJson}
-            onExportM3U8={handleExportM3U8}
-            onImportFile={handleImportFile}
-          />
+          <main className="flex-1 overflow-y-auto p-6">
+            {contentError && (
+              <div
+                role="alert"
+                className="mb-5 rounded-xl border border-rose-500/35 bg-[var(--jf-rose-soft)] px-4 py-3 text-sm text-[var(--jf-rose)]"
+              >
+                {contentError}
+              </div>
+            )}
+
+            {route.kind === 'home' && (
+              <div className="flex flex-col gap-8">
+                {continueWatching.length > 0 && (
+                  <section>
+                    <h2 className="text-base font-bold tracking-tight text-[var(--jf-text)]">
+                      Continue Watching
+                    </h2>
+                    <div className="mt-3 grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
+                      {continueWatching.map((item) => (
+                        <MediaPoster
+                          key={item.Id}
+                          session={session}
+                          item={item}
+                          onSelect={openItemDetail}
+                          showProgress
+                        />
+                      ))}
+                    </div>
+                  </section>
+                )}
+
+                <section>
+                  <div className="flex items-center justify-between">
+                    <h2 className="text-base font-bold tracking-tight text-[var(--jf-text)]">
+                      Recently Added on {session.serverName}
+                    </h2>
+                    <span className="text-xs text-[var(--jf-text-muted)]">
+                      {totalBrowseCount} total items
+                    </span>
+                  </div>
+                  {loadingContent && browseItems.length === 0 ? (
+                    <div className="mt-8 flex items-center justify-center text-sm text-[var(--jf-text-muted)]">
+                      <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                      Loading items from {session.serverName}...
+                    </div>
+                  ) : browseItems.length === 0 ? (
+                    <div className="mt-4 rounded-xl border border-[var(--jf-border)] bg-[var(--jf-surface)] p-6 text-sm text-[var(--jf-text-muted)]">
+                      No media items found yet on {session.serverName}. Add media libraries in your
+                      Jellyfin server dashboard and click Refresh.
+                    </div>
+                  ) : (
+                    <div className="mt-3 grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
+                      {browseItems.map((item) => (
+                        <MediaPoster
+                          key={item.Id}
+                          session={session}
+                          item={item}
+                          onSelect={openItemDetail}
+                        />
+                      ))}
+                    </div>
+                  )}
+                </section>
+              </div>
+            )}
+
+            {route.kind === 'library' && (
+              <section>
+                <div className="flex items-center justify-between">
+                  <h1 className="text-xl font-bold tracking-tight text-[var(--jf-text)]">
+                    {route.library.Name}
+                  </h1>
+                  <span className="text-xs text-[var(--jf-text-muted)]">
+                    {totalBrowseCount} items
+                  </span>
+                </div>
+                {loadingContent && browseItems.length === 0 ? (
+                  <div className="mt-10 flex items-center justify-center text-sm text-[var(--jf-text-muted)]">
+                    <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                    Loading {route.library.Name}...
+                  </div>
+                ) : browseItems.length === 0 ? (
+                  <div className="mt-4 rounded-xl border border-[var(--jf-border)] bg-[var(--jf-surface)] p-6 text-sm text-[var(--jf-text-muted)]">
+                    This library currently has no items on {session.serverName}.
+                  </div>
+                ) : (
+                  <div className="mt-4 grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
+                    {browseItems.map((item) => (
+                      <MediaPoster
+                        key={item.Id}
+                        session={session}
+                        item={item}
+                        onSelect={openItemDetail}
+                        showProgress
+                      />
+                    ))}
+                  </div>
+                )}
+              </section>
+            )}
+
+            {route.kind === 'search' && (
+              <section>
+                <div className="flex items-center justify-between">
+                  <h1 className="text-xl font-bold tracking-tight text-[var(--jf-text)]">
+                    Search: &ldquo;{route.query}&rdquo;
+                  </h1>
+                  <span className="text-xs text-[var(--jf-text-muted)]">
+                    {totalBrowseCount} matches
+                  </span>
+                </div>
+                {loadingContent ? (
+                  <div className="mt-10 flex items-center justify-center text-sm text-[var(--jf-text-muted)]">
+                    <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                    Searching {session.serverName}...
+                  </div>
+                ) : browseItems.length === 0 ? (
+                  <div className="mt-4 rounded-xl border border-[var(--jf-border)] bg-[var(--jf-surface)] p-6 text-sm text-[var(--jf-text-muted)]">
+                    No matching items found on {session.serverName} for &ldquo;{route.query}&rdquo;.
+                  </div>
+                ) : (
+                  <div className="mt-4 grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
+                    {browseItems.map((item) => (
+                      <MediaPoster
+                        key={item.Id}
+                        session={session}
+                        item={item}
+                        onSelect={openItemDetail}
+                        showProgress
+                      />
+                    ))}
+                  </div>
+                )}
+              </section>
+            )}
+          </main>
         )}
-      </main>
+      </div>
 
-      {/* Add Local Media Modal */}
-      <AddMediaModal
-        open={addModalOpen}
-        onClose={() => setAddModalOpen(false)}
-        onAddItem={handleAddLocalMediaItem}
-      />
-
-      {/* On-Demand AI Film Curator Slide-Over Drawer */}
-      <FilmCuratorDrawer
-        open={aiDrawerOpen}
-        libraryItems={state.items}
-        onClose={() => setAiDrawerOpen(false)}
-        onSaveCuratedPlan={handleSaveCuratedPlan}
-        onOpenInTheater={handlePlayInTheater}
-        requireRuntimeFn={requireRuntimeFn}
+      <CinemaCopilotDrawer
+        open={copilotOpen}
+        initialMode={copilotMode}
+        context={copilotContext}
+        onClose={() => setCopilotOpen(false)}
       />
     </div>
   );
