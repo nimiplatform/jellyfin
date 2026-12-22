@@ -438,7 +438,7 @@ describe('Jellyfin cross-app media integration & Cinema Copilot', () => {
       deviceId: 'dev-independent',
     });
 
-    const fakeShell = new EventTarget() as unknown as NimiShellElement;
+    const fakeShell = Object.assign(new EventTarget(), { snapshot: { revoked: false, view: null } }) as unknown as NimiShellElement;
     const onAbortInFlightWork = vi.fn();
     const onTransientDisconnect = vi.fn();
     const onAccountSessionCleared = vi.fn();
@@ -486,7 +486,7 @@ describe('Jellyfin cross-app media integration & Cinema Copilot', () => {
       new CustomEvent('nimi:scope-change', {
         detail: {
           scope: { viewKey: 'scope-view-1' },
-          webView: { viewKey: 'webview-account-a' },
+          viewKey: 'webview-account-a',
           retained: false,
           reason: 'session-changed',
         },
@@ -497,12 +497,12 @@ describe('Jellyfin cross-app media integration & Cinema Copilot', () => {
     expect(onAccountSessionCleared).toHaveBeenCalledTimes(3);
     expect(store.get()?.accessToken).toBe(jfServer.validToken);
 
-    // 4. Reconnecting with the SAME webView.viewKey after transient disconnect does NOT clear account state
+    // 4. Reconnecting with the SAME view.viewKey after transient disconnect does NOT clear account state
     fakeShell.dispatchEvent(
       new CustomEvent('nimi:scope-change', {
         detail: {
           scope: null,
-          webView: { viewKey: 'webview-account-a' },
+          viewKey: 'webview-account-a',
           retained: true,
           reason: 'transient-disconnect',
         },
@@ -515,7 +515,7 @@ describe('Jellyfin cross-app media integration & Cinema Copilot', () => {
       new CustomEvent('nimi:scope-change', {
         detail: {
           scope: { viewKey: 'scope-view-2' },
-          webView: { viewKey: 'webview-account-a' },
+          viewKey: 'webview-account-a',
           retained: false,
           reason: 'connected',
         },
@@ -523,14 +523,14 @@ describe('Jellyfin cross-app media integration & Cinema Copilot', () => {
     );
     expect(onAccountSessionCleared).toHaveBeenCalledTimes(3);
 
-    // 5. Switching to a DIFFERENT webView.viewKey with a non-null new scope (even with reason: 'connected') aborts work & clears Nimi account state
+    // 5. Switching to a DIFFERENT view.viewKey with a non-null new scope (even with reason: 'connected') aborts work & clears Nimi account state
     const cancelOp3 = vi.fn();
     const unregisterOp3 = registerActiveNimiOperation(cancelOp3);
     fakeShell.dispatchEvent(
       new CustomEvent('nimi:scope-change', {
         detail: {
           scope: { viewKey: 'scope-view-2' },
-          webView: { viewKey: 'webview-account-b' },
+          viewKey: 'webview-account-b',
           retained: false,
           reason: 'connected',
         },
@@ -545,4 +545,12 @@ describe('Jellyfin cross-app media integration & Cinema Copilot', () => {
     unregisterOp();
     detach();
   });
+});
+
+it('clears only Nimi state when the shell was already revoked at mount', () => {
+  const shell = Object.assign(new EventTarget(), { snapshot: { revoked: true, view: null } });
+  const onAccountSessionCleared = vi.fn();
+  const stop = attachPassiveNimiLifecycle({ shell: shell as unknown as NimiShellElement, onAccountSessionCleared });
+  expect(onAccountSessionCleared).toHaveBeenCalledTimes(1);
+  stop();
 });
