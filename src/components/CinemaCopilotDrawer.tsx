@@ -20,6 +20,7 @@ interface CinemaCopilotDrawerProps {
   readonly initialMode: CinemaCopilotMode;
   readonly context: CinemaCopilotContext;
   readonly resetNonce?: number;
+  readonly sessionEpochRef?: React.RefObject<number>;
   readonly onClose: () => void;
 }
 
@@ -72,6 +73,7 @@ export const CinemaCopilotDrawer: React.FC<CinemaCopilotDrawerProps> = ({
   initialMode,
   context,
   resetNonce = 0,
+  sessionEpochRef,
   onClose,
 }) => {
   const [mode, setMode] = useState<CinemaCopilotMode>(initialMode);
@@ -82,6 +84,7 @@ export const CinemaCopilotDrawer: React.FC<CinemaCopilotDrawerProps> = ({
     null,
   );
   const abortRef = useRef<AbortController | null>(null);
+  const requestEpochRef = useRef(0);
   const outputRef = useRef<HTMLPreElement | null>(null);
 
   useEffect(() => {
@@ -90,6 +93,7 @@ export const CinemaCopilotDrawer: React.FC<CinemaCopilotDrawerProps> = ({
 
   useEffect(() => {
     if (!open) {
+      requestEpochRef.current += 1;
       abortRef.current?.abort();
       abortRef.current = null;
       setRunning(false);
@@ -98,6 +102,7 @@ export const CinemaCopilotDrawer: React.FC<CinemaCopilotDrawerProps> = ({
 
   useEffect(() => {
     if (resetNonce === 0) return;
+    requestEpochRef.current += 1;
     abortRef.current?.abort();
     abortRef.current = null;
     setRunning(false);
@@ -113,6 +118,7 @@ export const CinemaCopilotDrawer: React.FC<CinemaCopilotDrawerProps> = ({
 
   useEffect(() => {
     return () => {
+      requestEpochRef.current += 1;
       abortRef.current?.abort();
       abortRef.current = null;
     };
@@ -132,6 +138,12 @@ export const CinemaCopilotDrawer: React.FC<CinemaCopilotDrawerProps> = ({
 
     const controller = new AbortController();
     abortRef.current = controller;
+    const capturedSessionEpoch = sessionEpochRef?.current ?? 0;
+    const capturedRequestEpoch = ++requestEpochRef.current;
+    const isStale = () =>
+      abortRef.current !== controller
+      || requestEpochRef.current !== capturedRequestEpoch
+      || (sessionEpochRef !== undefined && sessionEpochRef.current !== capturedSessionEpoch);
 
     try {
       const outcome = await runCinemaCopilotStream({
@@ -140,13 +152,13 @@ export const CinemaCopilotDrawer: React.FC<CinemaCopilotDrawerProps> = ({
         context,
         signal: controller.signal,
         onDelta: (_delta, accumulated) => {
-          if (abortRef.current === controller) {
+          if (!isStale()) {
             setOutput(accumulated);
           }
         },
       });
 
-      if (abortRef.current !== controller) {
+      if (isStale()) {
         return;
       }
 
@@ -163,7 +175,7 @@ export const CinemaCopilotDrawer: React.FC<CinemaCopilotDrawerProps> = ({
         setNotice({ text: outcome.message, isError: true });
       }
     } catch (error) {
-      if (abortRef.current !== controller) {
+      if (isStale()) {
         return;
       }
       setNotice({

@@ -82,7 +82,7 @@ export function attachPassiveNimiLifecycle(
     ).detail;
 
     const nextScope = detail?.scope ?? null;
-    const nextViewKey = detail?.viewKey ?? boundShell?.snapshot.view?.viewKey ?? null;
+    const nextViewKey = detail?.viewKey ?? boundShell?.snapshot?.view?.viewKey ?? null;
     const previousViewKey = lastViewKey;
 
     if (!detail || nextScope === null) {
@@ -150,8 +150,8 @@ export function attachPassiveNimiLifecycle(
     shell.addEventListener('nimi:scope-change', onScopeChange);
     shell.addEventListener('nimi:disconnected', onDisconnected);
     shell.addEventListener('nimi:revoked', onRevoked);
-    if (shell.snapshot.revoked) onRevoked();
-    else lastViewKey = shell.snapshot.view?.viewKey ?? null;
+    if (shell.snapshot?.revoked) onRevoked();
+    else lastViewKey = shell.snapshot?.view?.viewKey ?? null;
   };
 
   const immediate = callbacks.shell ?? getNimiShell();

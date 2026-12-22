@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   Film,
@@ -62,6 +62,7 @@ export const App: React.FC = () => {
   const [sessionOnlyBannerDismissed, setSessionOnlyBannerDismissed] = useState(false);
   const [switchingServer, setSwitchingServer] = useState(false);
   const [nimiSessionResetNonce, setNimiSessionResetNonce] = useState(0);
+  const nimiSessionEpochRef = useRef(0);
 
   const [libraries, setLibraries] = useState<readonly JellyfinLibraryView[]>([]);
   const [continueWatching, setContinueWatching] = useState<readonly JellyfinBaseItem[]>([]);
@@ -87,6 +88,7 @@ export const App: React.FC = () => {
     () =>
       attachPassiveNimiLifecycle({
         onAccountSessionCleared: () => {
+          nimiSessionEpochRef.current += 1;
           setNimiSessionResetNonce((prev) => prev + 1);
         },
       }),
@@ -710,6 +712,7 @@ export const App: React.FC = () => {
         initialMode={copilotMode}
         context={copilotContext}
         resetNonce={nimiSessionResetNonce}
+        sessionEpochRef={nimiSessionEpochRef}
         onClose={() => setCopilotOpen(false)}
       />
     </div>

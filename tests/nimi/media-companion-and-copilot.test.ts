@@ -554,3 +554,105 @@ it('clears only Nimi state when the shell was already revoked at mount', () => {
   expect(onAccountSessionCleared).toHaveBeenCalledTimes(1);
   stop();
 });
+
+it('does not treat snapshot.view === null as revocation and aborts in-flight Cinema Copilot stream on direct viewKey switch', async () => {
+  const guestShell = Object.assign(new EventTarget(), {
+    snapshot: { revoked: false, view: null },
+  }) as unknown as NimiShellElement;
+  const onClearedGuest = vi.fn();
+  const stopGuest = attachPassiveNimiLifecycle({
+    shell: guestShell,
+    onAccountSessionCleared: onClearedGuest,
+  });
+  expect(onClearedGuest).not.toHaveBeenCalled();
+  stopGuest();
+
+  const mountedShell = Object.assign(new EventTarget(), {
+    snapshot: { revoked: false, view: { viewKey: 'view-account-a', scope: null } },
+  }) as unknown as NimiShellElement;
+  let sessionEpoch = 0;
+  const onCleared = vi.fn(() => {
+    sessionEpoch += 1;
+  });
+  const stop = attachPassiveNimiLifecycle({
+    shell: mountedShell,
+    onAccountSessionCleared: onCleared,
+  });
+  expect(onCleared).not.toHaveBeenCalled();
+
+  const cancelSpy = vi.fn(async () => undefined);
+  let releaseSecondChunk!: () => void;
+  const secondChunkGate = new Promise<void>((resolve) => {
+    releaseSecondChunk = resolve;
+  });
+  let firstChunkDelivered!: () => void;
+  const firstChunkReady = new Promise<void>((resolve) => {
+    firstChunkDelivered = resolve;
+  });
+  const scopeController = new AbortController();
+  const deltas: string[] = [];
+  const capturedEpoch = sessionEpoch;
+
+  const streamPromise = runCinemaCopilotStream({
+    mode: 'tonights-pick',
+    prompt: 'Pick a movie',
+    context: {
+      serverName: 'Home NAS Cinema',
+      libraries: [],
+      continueWatching: [],
+      libraryItems: [],
+    },
+    onDelta: (delta) => {
+      if (sessionEpoch === capturedEpoch) {
+        deltas.push(delta);
+      }
+    },
+    requireRuntimeFn: async () =>
+      ({
+        ok: true,
+        scope: {
+          signal: scopeController.signal,
+          client: {
+            ai: {
+              text: {
+                streamTurn: async () => {
+                  async function* events() {
+                    yield { type: 'delta' as const, text: 'Pick: Arrival' };
+                    firstChunkDelivered();
+                    await secondChunkGate;
+                    yield { type: 'delta' as const, text: ' stale-after-switch' };
+                    yield { type: 'completed' as const, finishReason: 'stop' as const };
+                  }
+                  const iterator = events();
+                  return {
+                    cancel: cancelSpy,
+                    [Symbol.asyncIterator]: () => iterator,
+                  };
+                },
+              },
+            },
+          },
+        },
+      }) as unknown as NimiRequireRuntimeResult,
+  });
+
+  await firstChunkReady;
+  mountedShell.dispatchEvent(
+    new CustomEvent('nimi:scope-change', {
+      detail: {
+        scope: { viewKey: 'ephemeral-scope-new' },
+        viewKey: 'view-account-b',
+        retained: false,
+        reason: 'connected',
+      },
+    }),
+  );
+  releaseSecondChunk();
+
+  const outcome = await streamPromise;
+  expect(outcome.status).toBe('cancelled');
+  expect(cancelSpy).toHaveBeenCalled();
+  expect(onCleared).toHaveBeenCalledTimes(1);
+  expect(deltas).toEqual(['Pick: Arrival']);
+  stop();
+});
