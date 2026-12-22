@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { NimiRequireRuntimeResult } from '@nimiplatform/app-shell';
+import type { NimiRequireRuntimeResult, NimiShellElement } from '@nimiplatform/app-shell';
 import type { NimiIntegrationProviderCall } from '@nimiplatform/sdk/app';
 import {
   buildCinemaCopilotMessages,
@@ -7,6 +7,10 @@ import {
   runCinemaCopilotStream,
   type CinemaCopilotContext,
 } from '../../src/nimi/cinema-copilot';
+import {
+  attachPassiveNimiLifecycle,
+  registerActiveNimiOperation,
+} from '../../src/nimi/runtime';
 import {
   JELLYFIN_MEDIA_INTEGRATION_ID,
   JellyfinMediaCompanion,
@@ -417,5 +421,128 @@ describe('Jellyfin cross-app media integration & Cinema Copilot', () => {
     });
     expect(cancelledOutcome.status).toBe('cancelled');
     expect(cancelSpy).toHaveBeenCalled();
+  });
+
+  it('keeps Jellyfin session independent from Nimi disconnect/revocation while clearing Nimi AI operations and account state appropriately', async () => {
+    const jfServer = await startTestJellyfinServer();
+    cleanups.push(() => jfServer.close());
+
+    const allowlist = new JellyfinServerOriginAllowlist(null);
+    const store = new JellyfinConnectionStore(null, allowlist);
+    await store.save({
+      serverUrl: jfServer.origin,
+      serverName: 'Home NAS Cinema',
+      userId: jfServer.userId,
+      username: jfServer.username,
+      accessToken: jfServer.validToken,
+      deviceId: 'dev-independent',
+    });
+
+    const fakeShell = new EventTarget() as unknown as NimiShellElement;
+    const onAbortInFlightWork = vi.fn();
+    const onTransientDisconnect = vi.fn();
+    const onAccountSessionCleared = vi.fn();
+    const cancelActiveOp = vi.fn();
+
+    const detach = attachPassiveNimiLifecycle({
+      shell: fakeShell,
+      onAbortInFlightWork,
+      onTransientDisconnect,
+      onAccountSessionCleared,
+    });
+    const unregisterOp = registerActiveNimiOperation(cancelActiveOp);
+
+    // 1. Transient disconnect (retained: true): aborts in-flight AI work, does NOT clear account state, Jellyfin stays connected
+    fakeShell.dispatchEvent(
+      new CustomEvent('nimi:scope-change', {
+        detail: { scope: null, retained: true, reason: 'disconnected' },
+      }),
+    );
+    expect(cancelActiveOp).toHaveBeenCalledTimes(1);
+    expect(onAbortInFlightWork).toHaveBeenCalledTimes(1);
+    expect(onTransientDisconnect).toHaveBeenCalledTimes(1);
+    expect(onAccountSessionCleared).not.toHaveBeenCalled();
+    expect(store.get()?.accessToken).toBe(jfServer.validToken);
+    expect(allowlist.isAllowed(jfServer.origin)).toBe(true);
+
+    // 2. Signed-out / revoked (retained: false): clears Nimi account state while Jellyfin session remains intact
+    fakeShell.dispatchEvent(
+      new CustomEvent('nimi:scope-change', {
+        detail: { scope: null, retained: false, reason: 'signed-out' },
+      }),
+    );
+    expect(onAccountSessionCleared).toHaveBeenCalledTimes(1);
+    expect(store.get()?.accessToken).toBe(jfServer.validToken);
+    expect(allowlist.isAllowed(jfServer.origin)).toBe(true);
+
+    fakeShell.dispatchEvent(new CustomEvent('nimi:revoked'));
+    expect(onAccountSessionCleared).toHaveBeenCalledTimes(2);
+    expect(store.get()?.accessToken).toBe(jfServer.validToken);
+
+    // 3. reason === 'session-changed' with a non-null new scope MUST abort in-flight work and clear Nimi account state
+    const cancelOp2 = vi.fn();
+    const unregisterOp2 = registerActiveNimiOperation(cancelOp2);
+    fakeShell.dispatchEvent(
+      new CustomEvent('nimi:scope-change', {
+        detail: {
+          scope: { viewKey: 'scope-view-1' },
+          webView: { viewKey: 'webview-account-a' },
+          retained: false,
+          reason: 'session-changed',
+        },
+      }),
+    );
+    expect(cancelOp2).toHaveBeenCalledTimes(1);
+    expect(onAbortInFlightWork).toHaveBeenCalledTimes(4);
+    expect(onAccountSessionCleared).toHaveBeenCalledTimes(3);
+    expect(store.get()?.accessToken).toBe(jfServer.validToken);
+
+    // 4. Reconnecting with the SAME webView.viewKey after transient disconnect does NOT clear account state
+    fakeShell.dispatchEvent(
+      new CustomEvent('nimi:scope-change', {
+        detail: {
+          scope: null,
+          webView: { viewKey: 'webview-account-a' },
+          retained: true,
+          reason: 'transient-disconnect',
+        },
+      }),
+    );
+    expect(onTransientDisconnect).toHaveBeenCalledTimes(2);
+    expect(onAccountSessionCleared).toHaveBeenCalledTimes(3);
+
+    fakeShell.dispatchEvent(
+      new CustomEvent('nimi:scope-change', {
+        detail: {
+          scope: { viewKey: 'scope-view-2' },
+          webView: { viewKey: 'webview-account-a' },
+          retained: false,
+          reason: 'connected',
+        },
+      }),
+    );
+    expect(onAccountSessionCleared).toHaveBeenCalledTimes(3);
+
+    // 5. Switching to a DIFFERENT webView.viewKey with a non-null new scope (even with reason: 'connected') aborts work & clears Nimi account state
+    const cancelOp3 = vi.fn();
+    const unregisterOp3 = registerActiveNimiOperation(cancelOp3);
+    fakeShell.dispatchEvent(
+      new CustomEvent('nimi:scope-change', {
+        detail: {
+          scope: { viewKey: 'scope-view-2' },
+          webView: { viewKey: 'webview-account-b' },
+          retained: false,
+          reason: 'connected',
+        },
+      }),
+    );
+    expect(cancelOp3).toHaveBeenCalledTimes(1);
+    expect(onAccountSessionCleared).toHaveBeenCalledTimes(4);
+    expect(store.get()?.accessToken).toBe(jfServer.validToken);
+
+    unregisterOp3();
+    unregisterOp2();
+    unregisterOp();
+    detach();
   });
 });

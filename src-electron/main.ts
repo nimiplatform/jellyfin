@@ -1,19 +1,31 @@
 import { configureNimiElectronAppHostProfile } from '@nimiplatform/kit/shell/electron/host-profile';
-import { app, BrowserWindow, ipcMain, Menu, net, protocol, session, webContents } from 'electron';
+import {
+  app,
+  BrowserWindow,
+  ipcMain,
+  Menu,
+  net,
+  protocol,
+  safeStorage,
+  session,
+  webContents,
+} from 'electron';
 import { existsSync, statSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { JellyfinMediaCompanion } from './jellyfin-media-companion.js';
 import {
+  authenticateJellyfinServer,
   encodeJellyfinProxyBaseUrl,
   handleJellyfinProxyRequest,
   isJellyfinProxyPathname,
   JellyfinConnectionStore,
   JellyfinServerOriginAllowlist,
-  normalizeJellyfinServerUrl,
+  probeJellyfinServer,
   toPublicConnectionProfile,
-  type JellyfinConnectionProfile,
+  type JellyfinAuthMode,
+  type JellyfinSecretCipher,
 } from './jellyfin-proxy.js';
 
 declare const __NIMI_ELECTRON_PRODUCTION__: boolean;
@@ -67,6 +79,7 @@ const allowedRendererUrls = [rendererUrl];
 
 let resettingRenderer = false;
 let quitting = false;
+let connectionMutationEpoch = 0;
 let allowlist: JellyfinServerOriginAllowlist | undefined;
 let connectionStore: JellyfinConnectionStore | undefined;
 let companion: JellyfinMediaCompanion | undefined;
@@ -99,6 +112,18 @@ function assertAllowedIpcSender(event: Electron.IpcMainInvokeEvent): void {
   }
 }
 
+const electronSafeStorageCipher: JellyfinSecretCipher = {
+  isAvailable: () => {
+    try {
+      return safeStorage.isEncryptionAvailable();
+    } catch {
+      return false;
+    }
+  },
+  encrypt: (plaintext) => safeStorage.encryptString(plaintext).toString('base64'),
+  decrypt: (ciphertext) => safeStorage.decryptString(Buffer.from(ciphertext, 'base64')),
+};
+
 void app.whenReady().then(async () => {
   if (process.platform === 'darwin' && !IS_PRODUCTION_BUNDLE && windowIcon) {
     app.dock?.setIcon(windowIcon);
@@ -110,8 +135,10 @@ void app.whenReady().then(async () => {
   connectionStore = new JellyfinConnectionStore(
     path.join(companionDir, CONNECTION_FILENAME),
     allowlist,
+    electronSafeStorageCipher,
   );
-  await connectionStore.load();
+  const loadedConnection = await connectionStore.load();
+  await allowlist.syncOrigins(loadedConnection ? [loadedConnection.serverOrigin] : []);
 
   registerNimiElectronAppBridge({
     allowedRendererUrls,
@@ -164,39 +191,56 @@ void app.whenReady().then(async () => {
     };
   });
 
+  ipcMain.handle('jellyfin:get-reconnect-hint', async (event) => {
+    assertAllowedIpcSender(event);
+    return connectionStore?.getReconnectHint() ?? null;
+  });
+
   ipcMain.handle(
-    'jellyfin:prepare-server-origin',
+    'jellyfin:test-server',
     async (event, payload: { serverUrl?: unknown }) => {
       assertAllowedIpcSender(event);
-      if (!allowlist) {
-        throw new Error('Jellyfin proxy allowlist is not initialized.');
-      }
-      const rawUrl = typeof payload?.serverUrl === 'string' ? payload.serverUrl : '';
-      const serverUrl = normalizeJellyfinServerUrl(rawUrl);
-      const serverOrigin = new URL(serverUrl).origin;
-      const activeOrigin = connectionStore?.get()?.serverOrigin;
-      const originsToKeep = activeOrigin && activeOrigin !== serverOrigin
-        ? [activeOrigin, serverOrigin]
-        : [serverOrigin];
-      await allowlist.syncOrigins(originsToKeep);
-      return {
-        serverUrl,
-        serverOrigin,
-        proxyBaseUrl: encodeJellyfinProxyBaseUrl(serverUrl, renderer.origin),
-      };
+      const serverUrl = typeof payload?.serverUrl === 'string' ? payload.serverUrl : '';
+      return probeJellyfinServer({ serverUrl });
     },
   );
 
   ipcMain.handle(
-    'jellyfin:save-connection',
-    async (event, payload: { profile?: unknown }) => {
+    'jellyfin:connect',
+    async (
+      event,
+      payload: {
+        serverUrl?: unknown;
+        authMode?: unknown;
+        username?: unknown;
+        password?: unknown;
+        apiKey?: unknown;
+        preferredUsername?: unknown;
+      },
+    ) => {
       assertAllowedIpcSender(event);
       if (!connectionStore) {
         throw new Error('Jellyfin connection store is not initialized.');
       }
-      const saved = await connectionStore.save(
-        payload?.profile as Partial<JellyfinConnectionProfile>,
-      );
+      const serverUrl = typeof payload?.serverUrl === 'string' ? payload.serverUrl : '';
+      const authMode: JellyfinAuthMode = payload?.authMode === 'api-key' ? 'api-key' : 'credentials';
+      const connectEpoch = ++connectionMutationEpoch;
+      const authenticated = await authenticateJellyfinServer({
+        serverUrl,
+        authMode,
+        username: typeof payload?.username === 'string' ? payload.username : undefined,
+        password: typeof payload?.password === 'string' ? payload.password : undefined,
+        apiKey: typeof payload?.apiKey === 'string' ? payload.apiKey : undefined,
+        preferredUsername:
+          typeof payload?.preferredUsername === 'string' ? payload.preferredUsername : undefined,
+      });
+      if (connectEpoch !== connectionMutationEpoch) {
+        throw new Error('Jellyfin connection request was superseded by a newer action.');
+      }
+      const saved = await connectionStore.save(authenticated);
+      if (connectEpoch !== connectionMutationEpoch) {
+        throw new Error('Jellyfin connection request was superseded by a newer action.');
+      }
       const pub = toPublicConnectionProfile(saved);
       return {
         ...pub,
@@ -207,6 +251,7 @@ void app.whenReady().then(async () => {
 
   ipcMain.handle('jellyfin:disconnect', async (event) => {
     assertAllowedIpcSender(event);
+    connectionMutationEpoch += 1;
     if (!connectionStore) {
       return { ok: true };
     }
@@ -221,7 +266,7 @@ void app.whenReady().then(async () => {
     }
 
     if (isJellyfinProxyPathname(url.pathname)) {
-      if (!allowlist) {
+      if (!allowlist || !connectionStore) {
         return Response.json(
           { error: 'Jellyfin proxy is not ready.' },
           { status: 503 },
@@ -230,7 +275,11 @@ void app.whenReady().then(async () => {
       return handleJellyfinProxyRequest(request, {
         allowlist,
         getActiveAuthHeaders: (origin) => connectionStore?.getAuthHeadersForOrigin(origin) ?? null,
+        getActiveServerBasePath: (origin) =>
+          connectionStore?.getBasePathnameForOrigin(origin) ?? null,
+        getActiveServerOrigin: () => connectionStore?.getActiveServerOrigin() ?? null,
         rendererOrigin: renderer.origin,
+        requireActiveAuth: true,
       });
     }
 

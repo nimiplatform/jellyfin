@@ -3,6 +3,7 @@ import type { NimiIntegrationProviderCall } from '@nimiplatform/sdk/app';
 import {
   encodeJellyfinProxyBaseUrl,
   handleJellyfinProxyRequest,
+  INTERNAL_JELLYFIN_COMPANION_ORIGIN,
   type JellyfinConnectionStore,
   type JellyfinServerOriginAllowlist,
 } from './jellyfin-proxy.js';
@@ -19,7 +20,6 @@ export const MEDIA_LIST_CONTINUE_WATCHING_OP = 'media.list_continue_watching';
 export const MEDIA_SEARCH_ITEMS_OP = 'media.search_items';
 
 const TICKS_PER_SECOND = 10_000_000;
-const INTERNAL_COMPANION_ORIGIN = 'https://jellyfin.invalid';
 
 const ALLOWED_INCLUDE_ITEM_TYPES = new Set([
   'Movie',
@@ -282,13 +282,16 @@ export class JellyfinMediaCompanion {
       throw new Error('JELLYFIN_NOT_CONNECTED');
     }
 
-    const proxyBase = encodeJellyfinProxyBaseUrl(profile.serverUrl, INTERNAL_COMPANION_ORIGIN);
+    const proxyBase = encodeJellyfinProxyBaseUrl(
+      profile.serverUrl,
+      INTERNAL_JELLYFIN_COMPANION_ORIGIN,
+    );
     const requestUrl = `${proxyBase}${apiPathWithQuery.startsWith('/') ? apiPathWithQuery : `/${apiPathWithQuery}`}`;
     const req = new Request(requestUrl, {
       method: 'GET',
       headers: {
         accept: 'application/json',
-        origin: INTERNAL_COMPANION_ORIGIN,
+        origin: INTERNAL_JELLYFIN_COMPANION_ORIGIN,
       },
       signal,
     });
@@ -297,7 +300,10 @@ export class JellyfinMediaCompanion {
       allowlist: this.allowlist,
       fetchImpl: this.fetchImpl,
       getActiveAuthHeaders: (origin) => this.connectionStore.getAuthHeadersForOrigin(origin),
-      rendererOrigin: INTERNAL_COMPANION_ORIGIN,
+      getActiveServerBasePath: (origin) => this.connectionStore.getBasePathnameForOrigin(origin),
+      getActiveServerOrigin: () => this.connectionStore.getActiveServerOrigin(),
+      rendererOrigin: INTERNAL_JELLYFIN_COMPANION_ORIGIN,
+      requireActiveAuth: true,
       signal,
       timeoutMs: 15_000,
     });

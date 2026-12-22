@@ -4,10 +4,16 @@ import { contextBridge, ipcRenderer } from 'electron';
 installNimiElectronRuntimeBridge({ contextBridge, ipcRenderer });
 
 contextBridge.exposeInMainWorld('jellyfinNimiHost', {
+  connect: (payload: {
+    serverUrl: string;
+    authMode: 'credentials' | 'api-key';
+    username?: string;
+    password?: string;
+    apiKey?: string;
+    preferredUsername?: string;
+  }) => ipcRenderer.invoke('jellyfin:connect', payload),
   disconnect: () => ipcRenderer.invoke('jellyfin:disconnect'),
   getConnection: () => ipcRenderer.invoke('jellyfin:get-connection'),
-  prepareServerOrigin: (serverUrl: string) =>
-    ipcRenderer.invoke('jellyfin:prepare-server-origin', { serverUrl }),
-  saveConnection: (profile: Record<string, unknown>) =>
-    ipcRenderer.invoke('jellyfin:save-connection', { profile }),
+  getReconnectHint: () => ipcRenderer.invoke('jellyfin:get-reconnect-hint'),
+  testServer: (serverUrl: string) => ipcRenderer.invoke('jellyfin:test-server', { serverUrl }),
 });

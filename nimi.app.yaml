@@ -2,7 +2,6 @@ schema_version: 2
 manifest_role: submitted-input
 profile: standalone
 app_id: io.github.nimiplatform.jellyfin
-public_slug: jellyfin
 carriers:
   - native
 surface_tone: auto
@@ -27,7 +26,7 @@ storage_policy:
   kind: app-owned-os-storage
   os_storage_disclosure:
     - path_pattern: Electron userData within the Nimi host profile (jellyfin-companion/connection.json)
-      purpose: Stores your configured Jellyfin server URL, server metadata, device identifier, user ID, and session token or API key used by the scoped main-process proxy
+      purpose: Stores your configured Jellyfin server URL, server metadata, device identifier, user ID, and Electron safeStorage-encrypted session token or API key (never written in plaintext; if OS encryption is unavailable, the token stays in memory for the current session only) used solely by the scoped main-process proxy
       expected_size_band: Under 64 KiB
     - path_pattern: Electron userData within the Nimi host profile (jellyfin-companion/proxy-allowlist.json)
       purpose: Machine-local allowlist of the user-configured HTTP/HTTPS Jellyfin server origin permitted through the scoped main-process proxy

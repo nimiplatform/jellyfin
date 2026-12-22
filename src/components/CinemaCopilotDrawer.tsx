@@ -19,6 +19,7 @@ interface CinemaCopilotDrawerProps {
   readonly open: boolean;
   readonly initialMode: CinemaCopilotMode;
   readonly context: CinemaCopilotContext;
+  readonly resetNonce?: number;
   readonly onClose: () => void;
 }
 
@@ -70,6 +71,7 @@ export const CinemaCopilotDrawer: React.FC<CinemaCopilotDrawerProps> = ({
   open,
   initialMode,
   context,
+  resetNonce = 0,
   onClose,
 }) => {
   const [mode, setMode] = useState<CinemaCopilotMode>(initialMode);
@@ -95,10 +97,26 @@ export const CinemaCopilotDrawer: React.FC<CinemaCopilotDrawerProps> = ({
   }, [open]);
 
   useEffect(() => {
+    if (resetNonce === 0) return;
+    abortRef.current?.abort();
+    abortRef.current = null;
+    setRunning(false);
+    setOutput('');
+    setNotice(null);
+  }, [resetNonce]);
+
+  useEffect(() => {
     if (outputRef.current) {
       outputRef.current.scrollTop = outputRef.current.scrollHeight;
     }
   }, [output]);
+
+  useEffect(() => {
+    return () => {
+      abortRef.current?.abort();
+      abortRef.current = null;
+    };
+  }, []);
 
   if (!open) {
     return null;
@@ -107,7 +125,7 @@ export const CinemaCopilotDrawer: React.FC<CinemaCopilotDrawerProps> = ({
   const activeMeta = MODE_META[mode];
 
   const handleGenerate = async () => {
-    if (running) return;
+    if (running || abortRef.current) return;
     setNotice(null);
     setOutput('');
     setRunning(true);
@@ -122,9 +140,15 @@ export const CinemaCopilotDrawer: React.FC<CinemaCopilotDrawerProps> = ({
         context,
         signal: controller.signal,
         onDelta: (_delta, accumulated) => {
-          setOutput(accumulated);
+          if (abortRef.current === controller) {
+            setOutput(accumulated);
+          }
         },
       });
+
+      if (abortRef.current !== controller) {
+        return;
+      }
 
       if (outcome.status === 'completed') {
         setOutput(outcome.text);
@@ -139,13 +163,18 @@ export const CinemaCopilotDrawer: React.FC<CinemaCopilotDrawerProps> = ({
         setNotice({ text: outcome.message, isError: true });
       }
     } catch (error) {
+      if (abortRef.current !== controller) {
+        return;
+      }
       setNotice({
         text: error instanceof Error ? error.message : 'Cinema Copilot request failed.',
         isError: true,
       });
     } finally {
-      abortRef.current = null;
-      setRunning(false);
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+        setRunning(false);
+      }
     }
   };
 

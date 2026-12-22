@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  AlertCircle,
   Film,
   FolderOpen,
   Home,
@@ -23,6 +24,7 @@ import type {
   ConnectedJellyfinSession,
   JellyfinBaseItem,
   JellyfinLibraryView,
+  JellyfinReconnectHint,
 } from '@/core/jellyfin-types';
 import type { CinemaCopilotMode } from '@/nimi/cinema-copilot';
 import { attachPassiveNimiLifecycle } from '@/nimi/runtime';
@@ -56,7 +58,10 @@ function libraryIcon(collectionType?: string) {
 export const App: React.FC = () => {
   const [bootLoading, setBootLoading] = useState(true);
   const [session, setSession] = useState<ConnectedJellyfinSession | null>(null);
+  const [reconnectHint, setReconnectHint] = useState<JellyfinReconnectHint | null>(null);
+  const [sessionOnlyBannerDismissed, setSessionOnlyBannerDismissed] = useState(false);
   const [switchingServer, setSwitchingServer] = useState(false);
+  const [nimiSessionResetNonce, setNimiSessionResetNonce] = useState(0);
 
   const [libraries, setLibraries] = useState<readonly JellyfinLibraryView[]>([]);
   const [continueWatching, setContinueWatching] = useState<readonly JellyfinBaseItem[]>([]);
@@ -76,8 +81,17 @@ export const App: React.FC = () => {
     [],
   );
 
-  // Passive Nimi lifecycle listener — never calls requireNimiRuntime on boot.
-  useEffect(() => attachPassiveNimiLifecycle(), []);
+  // Passive Nimi lifecycle listener — never calls requireNimiRuntime on boot,
+  // clears Nimi AI output on sign-out/revoke, and keeps Jellyfin session/playback independent.
+  useEffect(
+    () =>
+      attachPassiveNimiLifecycle({
+        onAccountSessionCleared: () => {
+          setNimiSessionResetNonce((prev) => prev + 1);
+        },
+      }),
+    [],
+  );
 
   // Load persisted Jellyfin server session from main-process store on launch.
   useEffect(() => {
@@ -87,16 +101,24 @@ export const App: React.FC = () => {
       setBootLoading(false);
       return;
     }
-    void host
-      .getConnection()
-      .then((saved) => {
-        if (active) {
+    void Promise.all([
+      host.getConnection(),
+      host.getReconnectHint ? host.getReconnectHint().catch(() => null) : Promise.resolve(null),
+    ])
+      .then(([saved, hint]) => {
+        if (!active) return;
+        if (saved) {
           setSession(saved);
+          setReconnectHint(null);
+        } else {
+          setSession(null);
+          setReconnectHint(hint);
         }
       })
       .catch(() => {
         if (active) {
           setSession(null);
+          setReconnectHint(null);
         }
       })
       .finally(() => {
@@ -256,6 +278,8 @@ export const App: React.FC = () => {
 
   const handleConnected = (nextSession: ConnectedJellyfinSession) => {
     setSession(nextSession);
+    setReconnectHint(null);
+    setSessionOnlyBannerDismissed(false);
     setSwitchingServer(false);
     setRoute({ kind: 'home' });
     setPreviousBrowseRoute({ kind: 'home' });
@@ -270,6 +294,8 @@ export const App: React.FC = () => {
       await host.disconnect().catch(() => undefined);
     }
     setSession(null);
+    setReconnectHint(null);
+    setSessionOnlyBannerDismissed(false);
     setSwitchingServer(false);
     setLibraries([]);
     setContinueWatching([]);
@@ -337,7 +363,10 @@ export const App: React.FC = () => {
   if (!session || switchingServer) {
     return (
       <ConnectServerView
-        initialServerUrl={session?.serverUrl ?? ''}
+        initialServerUrl={session?.serverUrl ?? reconnectHint?.serverUrl ?? ''}
+        initialUsername={session?.username ?? reconnectHint?.username ?? ''}
+        initialAuthMode={session?.authMode ?? reconnectHint?.authMode ?? 'credentials'}
+        reconnectHint={!session ? reconnectHint : null}
         onConnected={handleConnected}
         onCancelSwitch={session ? () => setSwitchingServer(false) : undefined}
       />
@@ -441,6 +470,27 @@ export const App: React.FC = () => {
           </button>
         </div>
       </header>
+
+      {session.sessionOnly && !sessionOnlyBannerDismissed && (
+        <div
+          role="status"
+          className="flex shrink-0 items-center justify-between gap-2 border-b border-amber-500/30 bg-[var(--jf-amber-soft)] px-4 py-2 text-xs text-[var(--jf-amber)]"
+        >
+          <span className="flex items-center gap-2">
+            <AlertCircle className="h-4 w-4 shrink-0" />
+            Session-only Jellyfin connection: OS credential encryption is unavailable, so your
+            access token is held in memory for this session only and was not saved to disk. You
+            will need to sign in again next time you launch Jellyfin.
+          </span>
+          <button
+            type="button"
+            onClick={() => setSessionOnlyBannerDismissed(true)}
+            className="shrink-0 underline"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
 
       <div className="flex min-h-0 flex-1 overflow-hidden">
         {route.kind !== 'player' && (
@@ -659,6 +709,7 @@ export const App: React.FC = () => {
         open={copilotOpen}
         initialMode={copilotMode}
         context={copilotContext}
+        resetNonce={nimiSessionResetNonce}
         onClose={() => setCopilotOpen(false)}
       />
     </div>

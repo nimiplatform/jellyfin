@@ -9,71 +9,75 @@ import {
   ShieldCheck,
   UserRound,
 } from 'lucide-react';
-import {
-  authenticateByName,
-  fetchPublicSystemInfo,
-  generateDeviceId,
-  getJellyfinHostBridge,
-  verifyApiKeyAndResolveUser,
-} from '@/core/jellyfin-api';
+import { getJellyfinHostBridge } from '@/core/jellyfin-api';
 import type {
   ConnectedJellyfinSession,
-  JellyfinPublicSystemInfo,
+  JellyfinAuthMode,
+  JellyfinReconnectHint,
+  TestedJellyfinServerResult,
 } from '@/core/jellyfin-types';
 import { JellyfinLogo } from './JellyfinLogo';
 
 interface ConnectServerViewProps {
   readonly initialServerUrl?: string;
+  readonly initialUsername?: string;
+  readonly initialAuthMode?: JellyfinAuthMode;
+  readonly reconnectHint?: JellyfinReconnectHint | null;
   readonly onConnected: (session: ConnectedJellyfinSession) => void;
   readonly onCancelSwitch?: () => void;
 }
 
-type AuthTab = 'credentials' | 'api-key';
+type AuthTab = JellyfinAuthMode;
+
+function formatReconnectNotice(hint: JellyfinReconnectHint): string {
+  switch (hint.reason) {
+    case 'legacy-plaintext-purged':
+      return 'A previously stored unencrypted Jellyfin access token was removed for security. Sign in again to reconnect.';
+    case 'encryption-unavailable':
+      return 'Your saved Jellyfin token could not be decrypted because OS credential encryption is unavailable. Sign in again to connect for this session.';
+    case 'session-only-reconnect':
+      return 'Your previous connection was session-only (access token was not saved to disk). Sign in again to reconnect.';
+  }
+}
 
 export const ConnectServerView: React.FC<ConnectServerViewProps> = ({
   initialServerUrl = '',
+  initialUsername = '',
+  initialAuthMode = 'credentials',
+  reconnectHint = null,
   onConnected,
   onCancelSwitch,
 }) => {
   const [serverUrl, setServerUrl] = useState(initialServerUrl);
-  const [authTab, setAuthTab] = useState<AuthTab>('credentials');
-  const [username, setUsername] = useState('');
+  const [authTab, setAuthTab] = useState<AuthTab>(initialAuthMode);
+  const [username, setUsername] = useState(initialUsername);
   const [password, setPassword] = useState('');
   const [apiKey, setApiKey] = useState('');
-  const [apiKeyUsername, setApiKeyUsername] = useState('');
+  const [apiKeyUsername, setApiKeyUsername] = useState(
+    initialAuthMode === 'api-key' ? initialUsername : '',
+  );
 
   const [testing, setTesting] = useState(false);
   const [connecting, setConnecting] = useState(false);
-  const [verifiedServer, setVerifiedServer] = useState<{
-    readonly serverUrl: string;
-    readonly serverOrigin: string;
-    readonly proxyBaseUrl: string;
-    readonly info: JellyfinPublicSystemInfo;
-  } | null>(null);
+  const [verifiedServer, setVerifiedServer] = useState<TestedJellyfinServerResult | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
-
-  const prepareAndProbeServer = async (rawUrl: string) => {
-    const trimmed = rawUrl.trim();
-    if (!trimmed) {
-      throw new Error('Enter your Jellyfin server URL (for example http://192.168.1.50:8096).');
-    }
-    const host = getJellyfinHostBridge();
-    if (!host) {
-      throw new Error(
-        'Jellyfin Companion requires the native Nimi Desktop host proxy to connect safely to your Jellyfin server.',
-      );
-    }
-    const prepared = await host.prepareServerOrigin(trimmed);
-    const info = await fetchPublicSystemInfo(prepared.proxyBaseUrl);
-    return { ...prepared, info };
-  };
 
   const handleTestConnection = async () => {
     setErrorMessage(null);
     setVerifiedServer(null);
     setTesting(true);
     try {
-      const result = await prepareAndProbeServer(serverUrl);
+      const trimmed = serverUrl.trim();
+      if (!trimmed) {
+        throw new Error('Enter your Jellyfin server URL (for example http://192.168.1.50:8096).');
+      }
+      const host = getJellyfinHostBridge();
+      if (!host) {
+        throw new Error(
+          'Jellyfin Companion requires the native Nimi Desktop host proxy to connect safely to your Jellyfin server.',
+        );
+      }
+      const result = await host.testServer(trimmed);
       setServerUrl(result.serverUrl);
       setVerifiedServer(result);
     } catch (error) {
@@ -89,6 +93,10 @@ export const ConnectServerView: React.FC<ConnectServerViewProps> = ({
     setConnecting(true);
 
     try {
+      const trimmed = serverUrl.trim();
+      if (!trimmed) {
+        throw new Error('Enter your Jellyfin server URL (for example http://192.168.1.50:8096).');
+      }
       const host = getJellyfinHostBridge();
       if (!host) {
         throw new Error(
@@ -96,36 +104,16 @@ export const ConnectServerView: React.FC<ConnectServerViewProps> = ({
         );
       }
 
-      const probed =
-        verifiedServer && verifiedServer.serverUrl === serverUrl.trim().replace(/\/+$/u, '')
-          ? verifiedServer
-          : await prepareAndProbeServer(serverUrl);
-      setVerifiedServer(probed);
-
-      const deviceId = generateDeviceId();
-
       if (authTab === 'credentials') {
         const cleanUser = username.trim();
         if (!cleanUser) {
           throw new Error('Enter your Jellyfin username.');
         }
-        const auth = await authenticateByName(probed.proxyBaseUrl, {
+        const saved = await host.connect({
+          serverUrl: trimmed,
+          authMode: 'credentials',
           username: cleanUser,
           password,
-          deviceId,
-        });
-        const saved = await host.saveConnection({
-          serverUrl: probed.serverUrl,
-          serverOrigin: probed.serverOrigin,
-          serverName: probed.info.ServerName,
-          serverId: auth.ServerId || probed.info.Id,
-          serverVersion: probed.info.Version,
-          authMode: 'credentials',
-          userId: auth.User.Id,
-          username: auth.User.Name || cleanUser,
-          accessToken: auth.AccessToken,
-          deviceId,
-          connectedAt: new Date().toISOString(),
         });
         onConnected(saved);
       } else {
@@ -133,23 +121,11 @@ export const ConnectServerView: React.FC<ConnectServerViewProps> = ({
         if (!cleanKey) {
           throw new Error('Enter a valid Jellyfin API key.');
         }
-        const resolvedUser = await verifyApiKeyAndResolveUser(probed.proxyBaseUrl, {
-          apiKey: cleanKey,
-          deviceId,
-          preferredUsername: apiKeyUsername.trim() || undefined,
-        });
-        const saved = await host.saveConnection({
-          serverUrl: probed.serverUrl,
-          serverOrigin: probed.serverOrigin,
-          serverName: probed.info.ServerName,
-          serverId: probed.info.Id,
-          serverVersion: probed.info.Version,
+        const saved = await host.connect({
+          serverUrl: trimmed,
           authMode: 'api-key',
-          userId: resolvedUser.Id,
-          username: resolvedUser.Name || 'API Key User',
-          accessToken: cleanKey,
-          deviceId,
-          connectedAt: new Date().toISOString(),
+          apiKey: cleanKey,
+          preferredUsername: apiKeyUsername.trim() || undefined,
         });
         onConnected(saved);
       }
@@ -189,6 +165,16 @@ export const ConnectServerView: React.FC<ConnectServerViewProps> = ({
         </div>
 
         <form onSubmit={handleConnect} className="mt-6 flex flex-col gap-4">
+          {reconnectHint && (
+            <div
+              role="status"
+              className="flex items-start gap-2.5 rounded-xl border border-amber-500/35 bg-[var(--jf-amber-soft)] px-3.5 py-2.5 text-xs text-[var(--jf-amber)]"
+            >
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+              <span>{formatReconnectNotice(reconnectHint)}</span>
+            </div>
+          )}
+
           <div>
             <label
               htmlFor="jf-server-url"
@@ -371,9 +357,11 @@ export const ConnectServerView: React.FC<ConnectServerViewProps> = ({
         <div className="mt-5 flex items-start gap-2.5 rounded-xl border border-[var(--jf-border)] bg-[var(--jf-bg-elevated)] p-3 text-xs text-[var(--jf-text-muted)]">
           <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-[var(--jf-cyan)]" />
           <p className="m-0 leading-relaxed">
-            Traffic is routed exclusively to your configured Jellyfin server origin through a
-            scoped Electron main-process proxy. Connection settings are stored locally under{' '}
-            <code>userData/jellyfin-companion/</code> and cleared immediately on Disconnect.
+            Traffic is routed exclusively to your selected Jellyfin server origin through a scoped
+            Electron main-process proxy. Access tokens are encrypted via OS <code>safeStorage</code>{' '}
+            under <code>userData/jellyfin-companion/</code> and never written in plaintext; if OS
+            encryption is unavailable, credentials stay in memory for this session only and are
+            cleared immediately on Disconnect.
           </p>
         </div>
       </div>

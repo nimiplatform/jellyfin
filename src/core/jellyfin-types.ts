@@ -114,6 +114,20 @@ export interface JellyfinViewsResponse {
   readonly TotalRecordCount: number;
 }
 
+export type JellyfinAuthMode = 'credentials' | 'api-key';
+
+export type JellyfinReconnectReason =
+  | 'legacy-plaintext-purged'
+  | 'encryption-unavailable'
+  | 'session-only-reconnect';
+
+export interface JellyfinReconnectHint {
+  readonly serverUrl: string;
+  readonly username: string;
+  readonly authMode: JellyfinAuthMode;
+  readonly reason: JellyfinReconnectReason;
+}
+
 export interface ConnectedJellyfinSession {
   readonly serverUrl: string;
   readonly serverOrigin: string;
@@ -121,38 +135,33 @@ export interface ConnectedJellyfinSession {
   readonly serverName: string;
   readonly serverId: string;
   readonly serverVersion: string;
-  readonly authMode: 'credentials' | 'api-key';
+  readonly authMode: JellyfinAuthMode;
   readonly userId: string;
   readonly username: string;
   readonly deviceId: string;
   readonly connectedAt: string;
+  readonly sessionOnly: boolean;
 }
 
-export interface SaveJellyfinConnectionPayload {
+export interface TestedJellyfinServerResult {
   readonly serverUrl: string;
   readonly serverOrigin: string;
-  readonly serverName: string;
-  readonly serverId: string;
-  readonly serverVersion: string;
-  readonly authMode: 'credentials' | 'api-key';
-  readonly userId: string;
-  readonly username: string;
-  readonly accessToken: string;
-  readonly deviceId: string;
-  readonly connectedAt: string;
+  readonly info: JellyfinPublicSystemInfo;
 }
 
-export interface PreparedServerOriginResult {
+export interface ConnectJellyfinPayload {
   readonly serverUrl: string;
-  readonly serverOrigin: string;
-  readonly proxyBaseUrl: string;
+  readonly authMode: JellyfinAuthMode;
+  readonly username?: string;
+  readonly password?: string;
+  readonly apiKey?: string;
+  readonly preferredUsername?: string;
 }
 
 export interface JellyfinNimiHostBridge {
   readonly getConnection: () => Promise<ConnectedJellyfinSession | null>;
-  readonly prepareServerOrigin: (serverUrl: string) => Promise<PreparedServerOriginResult>;
-  readonly saveConnection: (
-    profile: SaveJellyfinConnectionPayload,
-  ) => Promise<ConnectedJellyfinSession>;
+  readonly getReconnectHint?: () => Promise<JellyfinReconnectHint | null>;
+  readonly testServer: (serverUrl: string) => Promise<TestedJellyfinServerResult>;
+  readonly connect: (payload: ConnectJellyfinPayload) => Promise<ConnectedJellyfinSession>;
   readonly disconnect: () => Promise<{ readonly ok: true }>;
 }
