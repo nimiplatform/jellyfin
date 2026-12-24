@@ -1,3 +1,9 @@
+> **Independent Nimi adaptation** of [jellyfin/jellyfin](https://github.com/jellyfin/jellyfin)
+>
+> Nimi maintains this unofficial fork. No upstream endorsement is implied. [Report issues with this version to Nimi](https://github.com/nimiplatform/nimi/issues).
+>
+> Upstream maintainers are welcome to take over the integration. We honor requests to remove it even when the license allows continued use. [Adaptation policy](https://github.com/nimiplatform/nimi/blob/main/OPEN_SOURCE_ADAPTATIONS.md) · [ecosystem@nimi.ai](mailto:ecosystem@nimi.ai)
+
 # Jellyfin — Real Jellyfin Media Companion (Nimi Native Desktop App)
 
 Real **Jellyfin Media Companion** (`native` Electron carrier) adapted for Nimi Desktop (GPL-2.0 License). Connects directly to your self-hosted Jellyfin server (`http://` on LAN/loopback or `https://` remote) via the official Jellyfin REST API through a scoped main-process proxy. No bundled .NET server and zero fake/mock catalog data.

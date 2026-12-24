@@ -42,6 +42,6 @@ All operations fail closed when no Jellyfin server is connected or when inputs a
 
 ## Help & Upstream Project
 
-- Jellyfin Nimi Companion issues: https://github.com/nimiplatform/jellyfin/issues
+- Jellyfin Nimi Companion issues: [Nimi Issues](https://github.com/nimiplatform/nimi/issues)
 - Upstream Jellyfin project (GPL-2.0 License): https://github.com/jellyfin/jellyfin
 - Official Jellyfin documentation: https://jellyfin.org/docs/
